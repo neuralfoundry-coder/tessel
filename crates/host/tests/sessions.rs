@@ -200,6 +200,17 @@ fn git_bash_reports_marks() {
     let screen = text(ui.panes.get_mut(&id).unwrap());
     assert!(screen.lines().any(|l| l == "code=7"), "{screen}");
     assert!(screen.lines().any(|l| l == "left=[]"), "{screen}");
+
+    // The macOS commands. The UI, not the host, stores what pbcopy sends.
+    assert_eq!(
+        ui.run(id, "printf '한글\\n' | pbcopy").status,
+        Finished(Some(0))
+    );
+    let raw = String::from_utf8_lossy(&ui.panes[&id].raw).into_owned();
+    assert!(raw.contains("\x1b]52;c;7ZWc6riACg=="), "{raw}");
+    assert_eq!(ui.run(id, "open /nope").status, Finished(Some(1)));
+    assert_eq!(ui.run(id, "open").status, Finished(Some(2)));
+    assert_eq!(ui.run(id, "type -t pbpaste").status, Finished(Some(0)));
 }
 
 #[test]

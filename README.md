@@ -13,6 +13,18 @@ powershell -ExecutionPolicy Bypass -File tools\install.ps1
 
 업데이트해도 실행 중인 셸은 유지됩니다. 새 세션 호스트는 기존 세션을 모두 닫은 뒤부터 적용됩니다.
 
+## Linux 명령 쓰기
+
+WSL2의 Ubuntu를 기본 셸로 씁니다. WSL을 켜고 재부팅한 뒤 한 번 실행합니다.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File D:\dev\tessel\tools\setup-linux.ps1
+```
+
+- Windows 파일은 `/mnt/c`, `/mnt/d`에 있습니다. 프로그램은 `sudo apt install 이름`으로 설치합니다.
+- 큰 프로젝트는 Linux 쪽 폴더(`~`)에 두어야 빠릅니다.
+- macOS의 `open`, `pbcopy`, `pbpaste`를 WSL과 Git Bash의 bash 프롬프트에서 쓸 수 있습니다. `open`은 파일, 폴더, URL만 받습니다.
+
 ## 주요 단축키
 
 | 기능 | 키 |

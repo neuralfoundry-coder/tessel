@@ -85,6 +85,55 @@ __tessel_preexec() {
     printf '\e]133;C\a'
 }
 
+# The macOS commands that Linux and Git Bash lack. A function or alias of the user wins.
+__tessel_macos() {
+    [[ -n $MSYSTEM || -n $WSL_DISTRO_NAME ]] || return
+    local name
+    for name in open pbcopy pbpaste; do
+        case $(type -t "$name") in
+            function | alias) ;;
+            *) eval "function $name { __tessel_$name \"\$@\"; }" ;;
+        esac
+    done
+}
+
+__tessel_open() {
+    local target
+    if [[ $# == 0 || $1 == -* ]]; then
+        echo 'usage: open <file | folder | url>...' >&2
+        return 2
+    fi
+    for target; do
+        if [[ ! $target =~ ^[a-zA-Z][a-zA-Z0-9+.-]+: ]]; then
+            if [[ ! -e $target ]]; then
+                echo "open: $target: No such file or directory" >&2
+                return 1
+            elif [[ -n $MSYSTEM ]]; then
+                target=$(cygpath -wa -- "$target")
+            else
+                target=$(wslpath -wa "$target")
+            fi || return
+        fi
+        # Explorer reports failure even when it worked.
+        (cd /c/Windows 2>/dev/null || cd /mnt/c/Windows && ./explorer.exe "$target")
+    done
+    return 0
+}
+
+# OSC 52, so it also keeps every character intact and needs no Windows program.
+__tessel_pbcopy() {
+    local data
+    data=$(base64 | tr -d '\r\n') && printf '\e]52;c;%s\a' "$data" >/dev/tty
+}
+
+__tessel_pbpaste() {
+    if [[ -n $MSYSTEM ]]; then
+        cat /dev/clipboard
+    else
+        /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe -NoProfile -Command \
+            '[Console]::OutputEncoding = New-Object Text.UTF8Encoding($false); [Console]::Out.Write((Get-Clipboard -Raw))'
+    fi | tr -d '\r'
+}
 __tessel_install() {
     __tessel_ran=0
     # Keep the user's commands and drop only our own bootstrap from among them.
@@ -101,6 +150,7 @@ __tessel_install() {
 
 if [[ $- == *i* && -z $__tessel_next ]]; then
     __tessel_install
+    __tessel_macos
     # This prompt is already being prepared; join in.
     __tessel_restore_status
     __tessel_prompt_start
