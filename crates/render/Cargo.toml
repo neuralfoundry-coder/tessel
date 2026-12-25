@@ -1,0 +1,17 @@
+[package]
+name = "render"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+term-core.workspace = true
+wgpu.workspace = true
+cosmic-text.workspace = true
+anyhow.workspace = true
+bytemuck = { version = "1", features = ["derive"] }
+unicode-script = "0.5"
+unicode-segmentation = "1"
+unicode-width = "0.2"
+
+[dev-dependencies]
+png = "0.18"

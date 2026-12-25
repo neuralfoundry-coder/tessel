@@ -1,0 +1,9 @@
+[package]
+name = "term-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+alacritty_terminal.workspace = true
+memchr = "2"
+unicode-width = "0.2"

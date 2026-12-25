@@ -1,0 +1,43 @@
+[package]
+name = "app"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "tessel_app"
+path = "src/lib.rs"
+
+[[bin]]
+name = "tessel"
+path = "src/main.rs"
+
+[dependencies]
+term-core.workspace = true
+protocol.workspace = true
+render.workspace = true
+winit.workspace = true
+wgpu.workspace = true
+egui.workspace = true
+egui-wgpu.workspace = true
+egui-winit.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+pollster = "1"
+serde_json = { version = "1", features = ["float_roundtrip"] }
+toml = "1"
+
+[target.'cfg(windows)'.dependencies.windows-sys]
+version = "0.61"
+features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+]
+
+[dev-dependencies]
+tempfile = "3"
