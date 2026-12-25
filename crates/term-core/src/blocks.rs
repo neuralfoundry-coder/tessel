@@ -454,6 +454,22 @@ impl Terminal {
             .collect()
     }
 
+    /// Every block with the index of its first row among the visible lines, of which there
+    /// are `history_len + rows`. Empty on the alternate screen.
+    pub fn timeline(&self) -> Vec<(Block, usize)> {
+        if self.is_alt() {
+            return Vec::new();
+        }
+        let view = self.view();
+        self.regions()
+            .iter()
+            .map(|region| {
+                let block = self.blocks[region.index].clone();
+                (block, view.index_of(region.start.0))
+            })
+            .collect()
+    }
+
     /// Block that the viewport row belongs to. `None` on the alternate screen.
     pub fn block_at(&self, row: u16) -> Option<u64> {
         if self.is_alt() {

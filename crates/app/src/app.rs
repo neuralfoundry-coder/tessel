@@ -16,7 +16,7 @@ use term_core::{
     BlockStatus, Cursor, CursorShape, Event, Frame, Scroll, SelectionKind, Size, Terminal,
     ViewPoint,
 };
-use tessel_app::config::{self, Config, Profile};
+use tessel_app::config::{self, Config, Profile, Style};
 use tessel_app::hotkey::{self, HotkeyGuard};
 use tessel_app::input::{self, KeyInput, MouseButton, MouseInput};
 use tessel_app::keymap::{Action, Keymap};
@@ -27,10 +27,12 @@ use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, Ime, MouseScrollDelta, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
-use winit::platform::windows::WindowExtWindows;
-use winit::window::{Fullscreen, Window, WindowId, WindowLevel};
+use winit::platform::windows::{CornerPreference, WindowExtWindows};
+use winit::window::{CursorIcon, Fullscreen, ResizeDirection, Window, WindowId, WindowLevel};
 
-use crate::chrome::{self, BlockNote, Command, Confirm, Overlay, PaneChrome, TabView, View};
+use crate::chrome::{
+    self, BlockAction, BlockNote, Command, Confirm, Overlay, PaneChrome, TabView, View,
+};
 use crate::gfx::{Gfx, Painted};
 use crate::platform;
 
@@ -136,6 +138,8 @@ enum Drag {
 }
 
 struct Mouse {
+    /// Moved since the last key, so controls may appear under it.
+    active: bool,
     x: f32,
     y: f32,
     drag: Drag,
@@ -187,6 +191,7 @@ pub struct App {
 
     overlay: Overlay,
     overlay_rect: Option<egui::Rect>,
+    controls: Vec<egui::Rect>,
     toasts: Vec<(String, Instant)>,
     preedit: Option<String>,
     mods: ModifiersState,
@@ -205,7 +210,7 @@ impl App {
             ));
             Config::default()
         });
-        let (keymap, problems) = Keymap::new(&config.keys);
+        let (keymap, problems) = Keymap::new(config.shortcuts, &config.keys);
         toasts.extend(problems.into_iter().map(|p| (p, Instant::now())));
         let events = proxy.clone();
         let watcher = config::watch(move |result| {
@@ -249,10 +254,12 @@ impl App {
             layout_dirty: false,
             overlay: Overlay::None,
             overlay_rect: None,
+            controls: Vec::new(),
             toasts,
             preedit: None,
             mods: ModifiersState::empty(),
             mouse: Mouse {
+                active: false,
                 x: 0.0,
                 y: 0.0,
                 drag: Drag::None,
@@ -781,10 +788,65 @@ impl App {
         ((w * 10.0 + gutter) as u32, (h * 3.0) as u32)
     }
 
-    /// Area below the tab bar, in physical pixels.
+    fn iterm(&self) -> bool {
+        self.config.appearance == Style::Iterm2
+    }
+
+    /// Whether this window draws its own title bar.
+    fn title_bar(&self) -> bool {
+        let fullscreen = self
+            .window
+            .as_ref()
+            .is_some_and(|w| w.fullscreen().is_some());
+        self.iterm() && !self.dropdown && !fullscreen
+    }
+
+    /// Height of the title and tab bars in points.
+    fn top(&self) -> f32 {
+        if !self.iterm() {
+            return chrome::TAB_BAR;
+        }
+        let title = if self.title_bar() {
+            chrome::TITLE_BAR
+        } else {
+            0.0
+        };
+        let tabs = if self.tabs.len() > 1 {
+            chrome::ITERM_TABS
+        } else {
+            0.0
+        };
+        title + tabs
+    }
+
+    /// The window edge under the mouse, for windows without a system frame.
+    fn edge_at(&self) -> Option<ResizeDirection> {
+        let window = self.window.as_ref()?;
+        if !self.title_bar() || window.is_maximized() || !matches!(self.mouse.drag, Drag::None) {
+            return None;
+        }
+        let size = window.inner_size();
+        let slack = 5.0 * self.scale();
+        let (x, y) = (self.mouse.x, self.mouse.y);
+        let (left, right) = (x < slack, x >= size.width as f32 - slack);
+        let (top, bottom) = (y < slack, y >= size.height as f32 - slack);
+        Some(match (left, right, top, bottom) {
+            (true, _, true, _) => ResizeDirection::NorthWest,
+            (_, true, true, _) => ResizeDirection::NorthEast,
+            (true, _, _, true) => ResizeDirection::SouthWest,
+            (_, true, _, true) => ResizeDirection::SouthEast,
+            (true, ..) => ResizeDirection::West,
+            (_, true, ..) => ResizeDirection::East,
+            (_, _, true, _) => ResizeDirection::North,
+            (_, _, _, true) => ResizeDirection::South,
+            _ => return None,
+        })
+    }
+
+    /// Area below the bars, in physical pixels.
     fn area(&self) -> Option<Rect> {
         let size = self.window.as_ref()?.inner_size();
-        let top = (chrome::TAB_BAR * self.scale()).round();
+        let top = (self.top() * self.scale()).round();
         (size.width > 0 && size.height as f32 > top).then_some(Rect {
             x: 0.0,
             y: top,
@@ -805,14 +867,19 @@ impl App {
         let (cell_w, cell_h) = self.cell();
         let gutter = (chrome::GUTTER * self.scale()).round();
         let pad = (3.0 * self.scale()).round();
+        let head = if self.iterm() && rects.len() > 1 {
+            (chrome::PANE_TITLE * self.scale()).round()
+        } else {
+            0.0
+        };
         rects
             .into_iter()
             .map(|(id, rect)| {
                 let grid = Rect {
                     x: rect.x + gutter,
-                    y: rect.y + pad,
+                    y: rect.y + head + pad,
                     w: (rect.w - gutter * 2.0).max(cell_w),
-                    h: (rect.h - pad * 2.0).max(cell_h),
+                    h: (rect.h - head - pad * 2.0).max(cell_h),
                 };
                 let size = Size {
                     cols: (grid.w / cell_w).floor().clamp(1.0, 2000.0) as u16,
@@ -883,6 +950,14 @@ impl App {
             Action::FocusRight => self.focus_pane(Direction::Right),
             Action::FocusUp => self.focus_pane(Direction::Up),
             Action::FocusDown => self.focus_pane(Direction::Down),
+            Action::NextPane => self.step_pane(1),
+            Action::PrevPane => self.step_pane(-1),
+            Action::ClearScreen => self.type_bytes(vec![0x0c]),
+            Action::Minimize => {
+                if let Some(window) = &self.window {
+                    window.set_minimized(true);
+                }
+            }
             Action::ResizeLeft => self.resize_pane(Direction::Left),
             Action::ResizeRight => self.resize_pane(Direction::Right),
             Action::ResizeUp => self.resize_pane(Direction::Up),
@@ -967,6 +1042,17 @@ impl App {
             }
         }
         self.redraw();
+    }
+
+    fn step_pane(&mut self, step: isize) {
+        let Some(tab) = self.tabs.get(self.active).filter(|t| !t.zoomed) else {
+            return;
+        };
+        let ids = tab.tree.sessions();
+        if let Some(at) = ids.iter().position(|id| *id == tab.focus) {
+            let next = (at as isize + step).rem_euclid(ids.len() as isize) as usize;
+            self.set_focus(ids[next]);
+        }
     }
 
     fn focus_pane(&mut self, direction: Direction) {
@@ -1259,6 +1345,7 @@ impl App {
         session.term.scroll(Scroll::Bottom);
         self.send(ClientMsg::Input { id, data });
         self.last_input = Instant::now();
+        self.mouse.active = false;
         self.redraw();
     }
 
@@ -1287,6 +1374,25 @@ impl App {
             }
             Command::SelectTab(index) => self.select_tab(index),
             Command::CloseTab(index) => self.close_tab(index),
+            Command::ClosePane(id) => self.close_pane(id),
+            Command::Block(id, block, action) if self.edge_at().is_none() => {
+                self.set_focus(id);
+                self.on_block(id, block, action);
+            }
+            Command::Block(..) => {}
+            Command::CloseWindow => self.close_window(event_loop),
+            Command::DragWindow => {
+                if let Some(window) = &self.window
+                    && self.edge_at().is_none()
+                {
+                    let _ = window.drag_window();
+                }
+            }
+            Command::Maximize => {
+                if let Some(window) = &self.window {
+                    window.set_maximized(!window.is_maximized());
+                }
+            }
             Command::SearchChanged => self.update_search(),
             Command::SearchStep(forward) => self.search_step(forward),
             Command::CloseOverlay => self.close_overlay(),
@@ -1310,6 +1416,33 @@ impl App {
         self.redraw();
     }
 
+    fn on_block(&mut self, id: SessionId, block: u64, action: BlockAction) {
+        let Some(session) = self.sessions.get_mut(&id) else {
+            return;
+        };
+        match action {
+            BlockAction::Jump => {
+                session.block = Some(block);
+                session.term.scroll_to_block(block);
+            }
+            BlockAction::Fold => {
+                session.term.toggle_fold(block);
+            }
+            BlockAction::Copy | BlockAction::Rerun => {
+                // These act on the picked block; keep the pick itself as it was.
+                let picked = session.block.replace(block);
+                if matches!(action, BlockAction::Copy) {
+                    self.copy_block();
+                } else {
+                    self.rerun_block();
+                }
+                if let Some(session) = self.sessions.get_mut(&id) {
+                    session.block = picked;
+                }
+            }
+        }
+    }
+
     fn on_config(&mut self, result: Result<Config>) {
         let config = match result {
             Ok(config) => config,
@@ -1319,7 +1452,7 @@ impl App {
             }
         };
         let old = std::mem::replace(&mut self.config, config);
-        let (keymap, problems) = Keymap::new(&self.config.keys);
+        let (keymap, problems) = Keymap::new(self.config.shortcuts, &self.config.keys);
         self.keymap = keymap;
         for problem in problems {
             self.toast(problem);
@@ -1327,6 +1460,9 @@ impl App {
         self.theme = self.config.theme();
         self.apply_theme();
         self.apply_font();
+        if old.appearance != self.config.appearance && !self.dropdown {
+            self.apply_frame();
+        }
         if old.hotkey != self.config.hotkey {
             self.register_hotkey();
         }
@@ -1349,10 +1485,37 @@ impl App {
 
     // ---- window ----
 
+    /// Uses the system frame, or none when the window draws its own title bar.
+    fn apply_frame(&self) {
+        if let Some(window) = &self.window {
+            window.set_undecorated_shadow(self.iterm());
+            window.set_corner_preference(if self.iterm() {
+                CornerPreference::Round
+            } else {
+                CornerPreference::Default
+            });
+            window.set_decorations(!self.iterm());
+        }
+    }
+
+    /// The close button.
+    fn close_window(&mut self, event_loop: &ActiveEventLoop) {
+        // Stay in the background so that the hotkey can bring it back.
+        if self.hotkey.is_some() && !self.tabs.is_empty() {
+            if let Some(placement) = self.placement() {
+                save_placement(placement);
+            }
+            self.set_visible(false);
+        } else {
+            self.quit(event_loop);
+        }
+    }
+
     fn open_window(&mut self, event_loop: &ActiveEventLoop) -> Result<()> {
         let mut attributes = Window::default_attributes()
             .with_title("Tessel")
             .with_visible(false)
+            .with_decorations(!self.iterm())
             .with_min_inner_size(PhysicalSize::new(320, 200));
         let placement = load_placement().filter(|p| {
             // Ignore a position on a monitor that is no longer connected.
@@ -1372,6 +1535,7 @@ impl App {
         };
         let window = Arc::new(event_loop.create_window(attributes)?);
         self.window = Some(window.clone());
+        self.apply_frame();
         let gfx = Gfx::new(window.clone(), &self.font())?;
         self.new_egui(&window, gfx.max_texture_side());
         self.gfx = Some(gfx);
@@ -1491,7 +1655,7 @@ impl App {
         {
             window.set_window_level(WindowLevel::Normal);
             window.set_skip_taskbar(false);
-            window.set_decorations(true);
+            self.apply_frame();
             if let Some(p) = self.saved_placement.take() {
                 window.set_outer_position(PhysicalPosition::new(p.x, p.y));
                 let _ = window.request_inner_size(PhysicalSize::new(p.width, p.height));
@@ -1531,7 +1695,11 @@ impl App {
     // ---- painting ----
 
     fn tab_title(&self, tab: &Tab) -> String {
-        let Some(session) = self.sessions.get(&tab.focus) else {
+        self.session_title(tab.focus)
+    }
+
+    fn session_title(&self, id: SessionId) -> String {
+        let Some(session) = self.sessions.get(&id) else {
             return "…".into();
         };
         let info = &session.info;
@@ -1596,6 +1764,15 @@ impl App {
         let raw = state.take_egui_input(&window);
 
         let cell = self.cell();
+        let edge = self.edge_at();
+        let title = self.title_bar().then(|| {
+            let Some(tab) = self.tabs.get(self.active) else {
+                return "Tessel".to_owned();
+            };
+            let size = panes.iter().find(|p| p.id == tab.focus).map(|p| p.size);
+            let size = size.map_or(String::new(), |s| format!(" — {}×{}", s.cols, s.rows));
+            self.tab_title(tab) + &size
+        });
         let tabs = self
             .tabs
             .iter()
@@ -1626,19 +1803,28 @@ impl App {
             .collect();
         let view = View {
             theme: &self.theme,
+            style: self.config.appearance,
+            title,
+            window_focused: self.focused,
+            hover: self.mouse.active && typing && matches!(self.mouse.drag, Drag::None),
+            top: self.top(),
             tabs,
             active: self.active,
             panes: frames
                 .iter()
                 .map(|(pane, frame)| {
                     let session = self.sessions.get(&pane.id);
+                    let timeline = session.map_or_else(Vec::new, |s| s.term.timeline());
                     PaneChrome {
+                        id: pane.id,
+                        title: self.session_title(pane.id),
                         rect: copy_rect(&pane.rect),
                         grid: copy_rect(&pane.grid),
                         frame,
                         focused: Some(pane.id) == focus,
                         selected_block: session.and_then(|s| s.block),
-                        notes: session.map_or_else(Vec::new, |s| block_notes(&s.term, frame)),
+                        notes: block_notes(&timeline, frame),
+                        timeline,
                     }
                 })
                 .collect(),
@@ -1682,6 +1868,15 @@ impl App {
             let out = chrome::show(ui, &view, overlay);
             chrome_out.commands.extend(out.commands);
             chrome_out.overlay_rect = out.overlay_rect;
+            chrome_out.controls = out.controls;
+            if let Some(edge) = edge {
+                ui.ctx().set_cursor_icon(match CursorIcon::from(edge) {
+                    CursorIcon::EwResize => egui::CursorIcon::ResizeHorizontal,
+                    CursorIcon::NsResize => egui::CursorIcon::ResizeVertical,
+                    CursorIcon::NwseResize => egui::CursorIcon::ResizeNwSe,
+                    _ => egui::CursorIcon::ResizeNeSw,
+                });
+            }
             if typing && let Some(rect) = ime_rect {
                 ui.ctx().output_mut(|o| {
                     o.ime = Some(egui::output::IMEOutput {
@@ -1722,6 +1917,7 @@ impl App {
         });
         drop(views);
         self.overlay_rect = chrome_out.overlay_rect;
+        self.controls = std::mem::take(&mut chrome_out.controls);
         if let Some(state) = &mut self.egui_state {
             state.handle_platform_output(&window, full.platform_output);
         }
@@ -1816,6 +2012,11 @@ impl App {
         (at, col.fract() >= 0.5 || col as u16 > last)
     }
 
+    fn over_control(&self) -> bool {
+        let point = egui::pos2(self.mouse.x, self.mouse.y) / self.scale();
+        self.controls.iter().any(|r| r.contains(point))
+    }
+
     fn over_overlay(&self) -> bool {
         let point = egui::pos2(self.mouse.x, self.mouse.y) / self.scale();
         matches!(self.overlay, Overlay::Confirm(_))
@@ -1863,6 +2064,10 @@ impl App {
         };
         self.set_focus(id);
         self.last_input = Instant::now();
+        if self.over_control() {
+            self.redraw();
+            return;
+        }
         let Some(session) = self.sessions.get_mut(&id) else {
             return;
         };
@@ -2122,17 +2327,7 @@ impl ApplicationHandler<UserEvent> for App {
                 window.request_redraw();
             }
             WindowEvent::ScaleFactorChanged { .. } => self.apply_font(),
-            WindowEvent::CloseRequested => {
-                // Stay in the background so that the hotkey can bring it back.
-                if self.hotkey.is_some() && !self.tabs.is_empty() {
-                    if let Some(placement) = self.placement() {
-                        save_placement(placement);
-                    }
-                    self.set_visible(false);
-                } else {
-                    self.quit(event_loop);
-                }
-            }
+            WindowEvent::CloseRequested => self.close_window(event_loop),
             WindowEvent::Focused(focused) => {
                 self.focused = focused;
                 self.last_input = Instant::now();
@@ -2168,6 +2363,7 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::CursorMoved { position, .. } => {
                 self.mouse.x = position.x as f32;
                 self.mouse.y = position.y as f32;
+                self.mouse.active = true;
                 if !matches!(self.mouse.drag, Drag::None) || !self.over_overlay() {
                     self.on_move();
                 }
@@ -2181,6 +2377,13 @@ impl ApplicationHandler<UserEvent> for App {
                 };
                 match state {
                     ElementState::Released => self.on_release(button),
+                    ElementState::Pressed
+                        if button == MouseButton::Left && self.edge_at().is_some() =>
+                    {
+                        if let Some(edge) = self.edge_at() {
+                            let _ = window.drag_resize_window(edge);
+                        }
+                    }
                     ElementState::Pressed if self.over_overlay() => {}
                     ElementState::Pressed => {
                         if matches!(self.overlay, Overlay::Palette { .. }) {
@@ -2228,17 +2431,16 @@ fn is_local_dir(path: &str) -> bool {
     path.is_absolute() && path.is_dir()
 }
 
-fn block_notes(term: &Terminal, frame: &Frame) -> Vec<BlockNote> {
+fn block_notes(blocks: &[(term_core::Block, usize)], frame: &Frame) -> Vec<BlockNote> {
     if frame.marks.iter().all(Option::is_none) {
         return Vec::new();
     }
-    let blocks = term.blocks();
     let mut notes = Vec::new();
     for (row, mark) in frame.marks.iter().enumerate() {
         let Some(mark) = mark.filter(|m| !m.folded) else {
             continue;
         };
-        let Some(block) = blocks.iter().find(|b| b.id == mark.block) else {
+        let Some((block, _)) = blocks.iter().find(|(b, _)| b.id == mark.block) else {
             continue;
         };
         let BlockStatus::Finished(code) = block.status else {
@@ -2264,7 +2466,7 @@ fn block_notes(term: &Terminal, frame: &Frame) -> Vec<BlockNote> {
     notes
 }
 
-fn format_duration(ms: u64) -> String {
+pub fn format_duration(ms: u64) -> String {
     let seconds = ms / 1000;
     match seconds {
         0 => format!("{ms}ms"),

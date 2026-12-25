@@ -722,8 +722,14 @@ fn folding() {
     let session = command("a", &output, 0) + &command("b", "tail", 0) + PROMPT;
     let mut t = fed(30, 6, &session);
     assert_eq!(t.frame().history_len, 7);
+    let starts = |t: &Terminal| -> Vec<_> {
+        let timeline = t.timeline();
+        timeline.iter().map(|(b, at)| (b.id, *at)).collect()
+    };
+    assert_eq!(starts(&t), [(1, 0), (2, 11), (3, 12)]);
     assert!(!t.toggle_fold(3) && !t.toggle_fold(99));
     assert!(t.toggle_fold(1));
+    assert_eq!(starts(&t), [(1, 0), (2, 1), (3, 2)]);
     let frame = t.frame();
     let prompt = "PS C:\\work>";
     let folded = [

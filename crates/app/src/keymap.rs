@@ -5,6 +5,7 @@ use std::fmt;
 
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
+use crate::config::Style;
 use crate::input::{self, KeyInput};
 
 /// Every command a user can bind to a key or pick from the command palette.
@@ -30,11 +31,15 @@ pub enum Action {
     FocusRight,
     FocusUp,
     FocusDown,
+    NextPane,
+    PrevPane,
     ResizeLeft,
     ResizeRight,
     ResizeUp,
     ResizeDown,
     ToggleZoom,
+    /// Sends Ctrl+L, so the shell redraws its prompt at the top.
+    ClearScreen,
     Copy,
     /// Copies if text is selected; otherwise the key belongs to the shell.
     CopyOrPassThrough,
@@ -59,6 +64,7 @@ pub enum Action {
     RerunBlock,
     ToggleFold,
     ToggleFullscreen,
+    Minimize,
     /// Closes the window and leaves its shells running.
     DetachWindow,
     CloseAllSessions,
@@ -94,6 +100,8 @@ const SIMPLE_ACTIONS: &[(Action, &str, &str)] = &[
     (Action::FocusRight, "focus_right", "오른쪽 분할 창으로 이동"),
     (Action::FocusUp, "focus_up", "위쪽 분할 창으로 이동"),
     (Action::FocusDown, "focus_down", "아래쪽 분할 창으로 이동"),
+    (Action::NextPane, "next_pane", "다음 분할 창"),
+    (Action::PrevPane, "prev_pane", "이전 분할 창"),
     (
         Action::ResizeLeft,
         "resize_left",
@@ -111,6 +119,7 @@ const SIMPLE_ACTIONS: &[(Action, &str, &str)] = &[
         "분할 경계를 아래로 옮기기",
     ),
     (Action::ToggleZoom, "toggle_zoom", "분할 창 확대/복원"),
+    (Action::ClearScreen, "clear_screen", "화면 지우기"),
     (Action::Copy, "copy", "복사"),
     (
         Action::CopyOrPassThrough,
@@ -158,6 +167,7 @@ const SIMPLE_ACTIONS: &[(Action, &str, &str)] = &[
         "toggle_fullscreen",
         "전체 화면 전환",
     ),
+    (Action::Minimize, "minimize", "창 최소화"),
     (
         Action::DetachWindow,
         "detach_window",
@@ -438,8 +448,81 @@ const DEFAULTS: &[(&str, Action)] = &[
     ("ctrl+comma", Action::OpenConfig),
 ];
 
-/// All default bindings in display order.
-pub fn default_bindings() -> Vec<(Chord, Action)> {
+/// The iTerm2 shortcuts with Alt for Command, the key in the same place, and Ctrl+Alt
+/// for Command+Option. They come before [`DEFAULTS`], which stay where they do not clash.
+const ITERM2: &[(&str, Action)] = &[
+    ("alt+t", Action::NewTab),
+    ("alt+o", Action::ProfileMenu),
+    ("alt+w", Action::ClosePane),
+    ("ctrl+alt+w", Action::CloseTab),
+    ("alt+right", Action::NextTab),
+    ("alt+shift+]", Action::NextTab),
+    ("alt+left", Action::PrevTab),
+    ("alt+shift+[", Action::PrevTab),
+    ("alt+9", Action::LastTab),
+    ("alt+shift+left", Action::MoveTabLeft),
+    ("alt+shift+right", Action::MoveTabRight),
+    ("alt+d", Action::SplitRight),
+    ("alt+shift+d", Action::SplitDown),
+    ("alt+]", Action::NextPane),
+    ("alt+[", Action::PrevPane),
+    ("ctrl+alt+left", Action::FocusLeft),
+    ("ctrl+alt+right", Action::FocusRight),
+    ("ctrl+alt+up", Action::FocusUp),
+    ("ctrl+alt+down", Action::FocusDown),
+    ("ctrl+shift+left", Action::ResizeLeft),
+    ("ctrl+shift+right", Action::ResizeRight),
+    ("ctrl+shift+up", Action::ResizeUp),
+    ("ctrl+shift+down", Action::ResizeDown),
+    ("alt+shift+enter", Action::ToggleZoom),
+    ("alt+k", Action::ClearScreen),
+    ("alt+c", Action::Copy),
+    ("alt+v", Action::Paste),
+    ("alt+a", Action::SelectAll),
+    ("alt+f", Action::Search),
+    ("alt+g", Action::SearchNext),
+    ("alt+shift+g", Action::SearchPrev),
+    ("alt+shift+o", Action::CommandPalette),
+    ("alt+plus", Action::FontIncrease),
+    ("alt+shift+plus", Action::FontIncrease),
+    ("alt+minus", Action::FontDecrease),
+    ("alt+shift+minus", Action::FontDecrease),
+    ("alt+0", Action::FontReset),
+    ("alt+up", Action::ScrollLineUp),
+    ("alt+down", Action::ScrollLineDown),
+    ("alt+pageup", Action::ScrollPageUp),
+    ("alt+pagedown", Action::ScrollPageDown),
+    ("alt+home", Action::ScrollTop),
+    ("alt+end", Action::ScrollBottom),
+    ("alt+shift+up", Action::PrevBlock),
+    ("alt+shift+down", Action::NextBlock),
+    ("alt+shift+a", Action::CopyBlockOutput),
+    ("alt+enter", Action::ToggleFullscreen),
+    ("alt+m", Action::Minimize),
+    ("alt+q", Action::DetachWindow),
+    ("alt+comma", Action::OpenConfig),
+];
+
+/// All bindings of a style in display order.
+pub fn default_bindings(style: Style) -> Vec<(Chord, Action)> {
+    let parse = |spec: &str| parse_chord(spec).expect("default chords are valid");
+    let mut out: Vec<(Chord, Action)> = match style {
+        Style::Windows => Vec::new(),
+        Style::Iterm2 => ITERM2
+            .iter()
+            .map(|(spec, action)| (parse(spec), *action))
+            .chain((1..=MAX_TAB).map(|n| (parse(&format!("alt+{n}")), Action::SelectTab(n))))
+            .collect(),
+    };
+    for (chord, action) in windows_bindings() {
+        if !out.iter().any(|(c, _)| *c == chord) {
+            out.push((chord, action));
+        }
+    }
+    out
+}
+
+fn windows_bindings() -> Vec<(Chord, Action)> {
     let numbered = |prefix: &str, n: u8, action: Action| (format!("{prefix}+{n}"), action);
     DEFAULTS
         .iter()
@@ -464,14 +547,14 @@ pub struct Keymap {
 
 impl Default for Keymap {
     fn default() -> Self {
-        Self::new(&BTreeMap::new()).0
+        Self::new(Style::Windows, &BTreeMap::new()).0
     }
 }
 
 impl Keymap {
     /// Applies user overrides (chord to action id, or `none` to unbind) to the defaults.
     /// Entries with problems are skipped and described in Korean.
-    pub fn new(overrides: &BTreeMap<String, String>) -> (Self, Vec<String>) {
+    pub fn new(style: Style, overrides: &BTreeMap<String, String>) -> (Self, Vec<String>) {
         let mut problems = Vec::new();
         let mut user: Vec<(Chord, Option<Action>)> = Vec::new();
         for (spec, id) in overrides {
@@ -503,7 +586,7 @@ impl Keymap {
             .filter_map(|(chord, action)| Some((*chord, (*action)?)))
             .collect();
         order.extend(
-            default_bindings()
+            default_bindings(style)
                 .into_iter()
                 .filter(|(chord, _)| !user.iter().any(|(c, _)| c == chord)),
         );
@@ -621,7 +704,16 @@ mod tests {
 
     #[test]
     fn defaults_do_not_conflict() {
-        let bindings = default_bindings();
+        assert_eq!(
+            default_bindings(Style::Windows).len(),
+            windows_bindings().len()
+        );
+        let own: HashSet<_> = ITERM2
+            .iter()
+            .map(|(c, _)| parse_chord(c).unwrap())
+            .collect();
+        assert_eq!(own.len(), ITERM2.len());
+        let bindings = default_bindings(Style::Iterm2);
         let chords: HashSet<_> = bindings.iter().map(|(c, _)| *c).collect();
         assert_eq!(chords.len(), bindings.len());
         // `entry` panics for an action missing from the table.
@@ -644,6 +736,34 @@ mod tests {
         }
         assert_eq!(keymap.lookup(&ch("_"), CTRL | SHIFT), None);
         assert_eq!(keymap.lookup(&ch("t"), ModifiersState::empty()), None);
+    }
+
+    #[test]
+    fn iterm2_shortcuts_use_alt_for_command() {
+        let keymap = Keymap::new(Style::Iterm2, &BTreeMap::new()).0;
+        for (key, mods, action) in [
+            ("t", ALT, Action::NewTab),
+            ("ㅅ", ALT, Action::NewTab),
+            ("d", ALT, Action::SplitRight),
+            ("D", ALT | SHIFT, Action::SplitDown),
+            ("}", ALT | SHIFT, Action::NextTab),
+            ("]", ALT, Action::NextPane),
+            ("3", ALT, Action::SelectTab(3)),
+            ("9", ALT, Action::LastTab),
+            ("v", CTRL, Action::Paste),
+            ("P", CTRL | SHIFT, Action::CommandPalette),
+        ] {
+            assert_eq!(keymap.lookup(&ch(key), mods), Some(action), "{key}");
+        }
+        assert_eq!(
+            keymap.lookup(&Key::Named(NamedKey::ArrowLeft), ALT),
+            Some(Action::PrevTab)
+        );
+        assert_eq!(keymap.shortcut(Action::NewTab).unwrap(), "Alt+T");
+        // Word movement and the last argument stay with the shell.
+        for c in ["b", "."] {
+            assert_eq!(keymap.lookup(&ch(c), ALT), None, "alt+{c}");
+        }
     }
 
     #[test]
@@ -726,11 +846,14 @@ mod tests {
 
     #[test]
     fn user_overrides() {
-        let (keymap, problems) = Keymap::new(&overrides(&[
-            ("ctrl+v", "none"),
-            ("Ctrl + Shift + T", "close_tab"),
-            ("ctrl+alt+t", "new_tab"),
-        ]));
+        let (keymap, problems) = Keymap::new(
+            Style::Windows,
+            &overrides(&[
+                ("ctrl+v", "none"),
+                ("Ctrl + Shift + T", "close_tab"),
+                ("ctrl+alt+t", "new_tab"),
+            ]),
+        );
         assert_eq!(problems, Vec::<String>::new());
         assert_eq!(keymap.lookup(&ch("v"), CTRL), None);
         assert_eq!(
@@ -744,16 +867,19 @@ mod tests {
 
     #[test]
     fn override_problems_are_reported_and_skipped() {
-        let (keymap, problems) = Keymap::new(&overrides(&[
-            ("ctrl+shift+t", "fly"),
-            ("hyper+x", "copy"),
-            ("a", "copy"),
-            ("shift+a", "copy"),
-            ("ctrl+shift", "copy"),
-            ("ctrl+nokey", "copy"),
-            ("ctrl+pgup", "copy"),
-            ("ctrl+pageup", "paste"),
-        ]));
+        let (keymap, problems) = Keymap::new(
+            Style::Windows,
+            &overrides(&[
+                ("ctrl+shift+t", "fly"),
+                ("hyper+x", "copy"),
+                ("a", "copy"),
+                ("shift+a", "copy"),
+                ("ctrl+shift", "copy"),
+                ("ctrl+nokey", "copy"),
+                ("ctrl+pgup", "copy"),
+                ("ctrl+pageup", "paste"),
+            ]),
+        );
         assert_eq!(problems.len(), 7, "{problems:#?}");
         assert_eq!(keymap.lookup(&ch("t"), CTRL | SHIFT), Some(Action::NewTab));
     }

@@ -25,6 +25,40 @@ powershell -ExecutionPolicy Bypass -File D:\dev\tessel\tools\setup-linux.ps1
 - 큰 프로젝트는 Linux 쪽 폴더(`~`)에 두어야 빠릅니다.
 - macOS의 `open`, `pbcopy`, `pbpaste`를 WSL과 Git Bash의 bash 프롬프트에서 쓸 수 있습니다. `open`은 파일, 폴더, URL만 받습니다.
 
+## 명령 단위로 보기
+
+- **타임라인**: 오른쪽 가장자리의 점이 지금까지의 명령입니다. 올리면 명령과 소요 시간이 보이고, 누르면 그 위치로 갑니다.
+- **명령 고정**: 긴 출력을 거슬러 올라가면 그 출력을 만든 명령이 맨 위에 남습니다. 누르면 명령 위치로 갑니다.
+- **블록 버튼**: 명령이나 출력에 마우스를 올리면 다시 입력, 출력 복사, 접기 버튼이 나옵니다.
+
+## iTerm2 스타일
+
+설정 파일에서 켭니다. `windows`로 바꾸면 원래 모양과 단축키로 돌아갑니다.
+
+```toml
+appearance = "iterm2"
+shortcuts = "iterm2"
+theme = "iTerm2 Dark"
+```
+
+Mac의 Command는 Alt, Command+Option은 Ctrl+Alt로 바꿔 누릅니다.
+
+| 기능 | 키 |
+|---|---|
+| 새 탭 / 프로필 선택 | Alt+T / Alt+O |
+| 분할 창 닫기 / 탭 닫기 | Alt+W / Ctrl+Alt+W |
+| 이전 / 다음 탭, 번호로 이동 | Alt+← / Alt+→, Alt+1 ~ 9 |
+| 오른쪽 / 아래로 분할 | Alt+D / Alt+Shift+D |
+| 분할 창 이동 | Alt+[ / Alt+], Ctrl+Alt+방향키 |
+| 분할 창 확대 / 크기 조절 | Alt+Shift+Enter / Ctrl+Shift+방향키 |
+| 복사 / 붙여넣기 / 검색 | Alt+C / Alt+V / Alt+F |
+| 화면 지우기 / 전체 화면 | Alt+K / Alt+Enter |
+| 이전 / 다음 명령 | Alt+Shift+↑ / Alt+Shift+↓ |
+| 명령 팔레트 / 설정 | Alt+Shift+O / Alt+, |
+| 최소화 / UI 종료 (셸은 유지) | Alt+M / Alt+Q |
+
+겹치지 않는 아래 기본 단축키도 함께 동작합니다. bash의 Alt+D, Alt+F, Alt+C 같은 편집 키는 Tessel이 먼저 씁니다.
+
 ## 주요 단축키
 
 | 기능 | 키 |

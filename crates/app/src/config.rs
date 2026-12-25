@@ -37,8 +37,18 @@ const LINE_HEIGHTS: RangeInclusive<f32> = 0.8..=2.0;
 /// Upper bound chosen for memory: each line costs a few kilobytes in both processes.
 const SCROLLBACKS: RangeInclusive<u32> = 100..=200_000;
 
+/// Which terminal the shortcuts or the window follow.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Style {
+    #[default]
+    Windows,
+    Iterm2,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
+    pub appearance: Style,
+    pub shortcuts: Style,
     pub font: FontConfig,
     pub theme: String,
     /// Built-in themes plus the user's, which win on equal names.
@@ -133,6 +143,17 @@ impl Config {
                 1.0,
             )?,
         };
+        let style =
+            |value: Option<Spanned<String>>| match value.as_ref().map(|v| v.get_ref().as_str()) {
+                None | Some("windows") => Ok(Style::Windows),
+                Some("iterm2") => Ok(Style::Iterm2),
+                Some(other) => Err(fail(
+                    &value.as_ref().map(Spanned::span).unwrap_or_default(),
+                    format!("`{other}`은(는) 쓸 수 없습니다. windows 또는 iterm2로 쓰세요"),
+                )),
+            };
+        let appearance = style(raw.appearance)?;
+        let shortcuts = style(raw.shortcuts)?;
         let scrollback = in_range(text, "scrollback", raw.scrollback, SCROLLBACKS, 10_000)?;
 
         let mut themes = builtin_themes();
@@ -208,6 +229,8 @@ impl Config {
         };
 
         Ok(Self {
+            appearance,
+            shortcuts,
             font,
             theme,
             themes,
@@ -304,6 +327,8 @@ fn in_range<T: PartialOrd + std::fmt::Display>(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawConfig {
+    appearance: Option<Spanned<String>>,
+    shortcuts: Option<Spanned<String>>,
     theme: Option<Spanned<String>>,
     default_profile: Option<Spanned<String>>,
     detect_profiles: Option<bool>,
@@ -472,6 +497,11 @@ const BUILTIN_THEMES: &[BuiltinTheme] = &[
         [0xd8dee9, 0x14171f, 0x7cc7ff, 0x2f4560, 0x5c4a1e, 0xb8791a],
         [0x2a2f3a, 0xf0717a, 0x8fd18a, 0xe8c26e, 0x74aef6, 0xc793ea, 0x68cdd0, 0xc5ccd9,
          0x667085, 0xff8f96, 0xa9e5a3, 0xf7d78c, 0x96c4ff, 0xdbb0f7, 0x8ae3e5, 0xf4f6fa]),
+    // iTerm2's dark defaults, except for a lighter blue: the original is hard to read.
+    ("iTerm2 Dark",
+        [0xdcdcdc, 0x15191f, 0xffffff, 0x3d5878, 0x5c5210, 0x86700c],
+        [0x14191e, 0xd95a46, 0x00c200, 0xc7c400, 0x5578f0, 0xc040be, 0x00c5c7, 0xc7c7c7,
+         0x686868, 0xdd7975, 0x58e790, 0xece100, 0xa7abf2, 0xe17ef0, 0x60fdff, 0xffffff]),
     ("Tessel Light",
         [0x2b303b, 0xfafbfc, 0x1769c2, 0xc5dcf5, 0xfbe6a2, 0xf5b83d],
         [0x2b303b, 0xc0303c, 0x2d7d32, 0x8a6100, 0x1f63c0, 0x8a3fb0, 0x0b7580, 0x8a92a0,
@@ -874,9 +904,14 @@ impl Drop for FolderChanges {
 const DEFAULT_CONFIG: &str = r##"# Tessel 설정 파일
 # 저장하면 바로 적용됩니다. 지운 항목은 기본값으로 돌아갑니다.
 
+# 창 모양과 단축키. "windows" 또는 "iterm2"
+# iterm2 단축키는 Mac의 Command 자리에 있는 Alt를 씁니다. (Alt+T 새 탭, Alt+D 분할)
+appearance = "windows"
+shortcuts = "windows"
+
 # 색상 테마. 기본 제공:
-#   어두운 테마: Tessel Dark, Catppuccin Mocha, Dracula, Gruvbox Dark, Nord,
-#               One Dark, Solarized Dark, Tokyo Night
+#   어두운 테마: Tessel Dark, iTerm2 Dark, Catppuccin Mocha, Dracula, Gruvbox Dark,
+#               Nord, One Dark, Solarized Dark, Tokyo Night
 #   밝은 테마:   Tessel Light, Catppuccin Latte, One Light, Solarized Light
 theme = "Tessel Dark"
 
@@ -922,6 +957,7 @@ line_height = 1.0  # 줄 높이 배율 (0.8 ~ 2.0)
 #   화면 분할
 #     split_right (alt+shift+plus)        split_down (alt+shift+minus)
 #     close_pane (ctrl+shift+w)           toggle_zoom (ctrl+shift+z)
+#     next_pane, prev_pane
 #     focus_left, focus_right, focus_up, focus_down (alt+방향키)
 #     resize_left, resize_right, resize_up, resize_down (alt+shift+방향키)
 #   편집과 검색
@@ -929,6 +965,7 @@ line_height = 1.0  # 줄 높이 배율 (0.8 ~ 2.0)
 #     copy_or_pass_through (ctrl+c): 선택 영역이 있으면 복사하고, 없으면 셸로 보냅니다.
 #     select_all (ctrl+shift+a)           search (ctrl+shift+f)
 #     search_next (ctrl+f3)               search_prev (ctrl+shift+f3)
+#     clear_screen
 #   명령 블록
 #     prev_block (ctrl+alt+up)            next_block (ctrl+alt+down)
 #     copy_block_output (ctrl+shift+o)    rerun_block (ctrl+shift+r)
@@ -941,7 +978,7 @@ line_height = 1.0  # 줄 높이 배율 (0.8 ~ 2.0)
 #     command_palette (ctrl+shift+p)      open_config (ctrl+comma)
 #     font_increase (ctrl+plus)           font_decrease (ctrl+minus)
 #     font_reset (ctrl+0)                 toggle_fullscreen (f11, alt+enter)
-#     detach_window (ctrl+shift+q)
+#     detach_window (ctrl+shift+q)        minimize
 #     close_all_sessions
 [keys]
 # "ctrl+v" = "none"
@@ -1019,7 +1056,10 @@ mod tests {
         let config = parse(&text).unwrap();
         assert!(config.profile("개발 서버").is_some());
         assert!(config.themes["내 테마"] == config.themes[DEFAULT_THEME]);
-        assert_eq!(Keymap::new(&config.keys).1, Vec::<String>::new());
+        assert_eq!(
+            Keymap::new(config.shortcuts, &config.keys).1,
+            Vec::<String>::new()
+        );
     }
 
     #[test]
@@ -1035,7 +1075,7 @@ mod tests {
         for (name, ..) in BUILTIN_THEMES {
             assert!(DEFAULT_CONFIG.contains(name), "{name}");
         }
-        assert!(default_bindings().iter().all(|(chord, _)| {
+        assert!(default_bindings(Style::Iterm2).iter().all(|(chord, _)| {
             // The global hotkey would swallow the key before the window sees it.
             *chord != parse_chord("ctrl+`").unwrap()
         }));
@@ -1058,6 +1098,7 @@ mod tests {
             ("[font]\nsize = nan", 2, "font.size"),
             ("[font]\nfamily = ' '", 2, "font.family"),
             ("theme = 'Nope'", 1, "Nope"),
+            ("\nappearance = 'mac'", 2, "iterm2"),
             ("\n\ndefault_profile = 'zsh'", 3, "zsh"),
             ("# 한글 주석\nhotkey = 'ctrl+nokey'", 2, "nokey"),
             ("colour = 1", 1, "colour"),
