@@ -1,0 +1,55 @@
+# Tessel
+
+Windows용 GPU 터미널입니다. 창을 닫거나 앱이 비정상 종료돼도 셸은 계속 실행되고, 다시 열면 그대로 이어집니다.
+
+## 설치와 업데이트
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\install.ps1
+```
+
+`%LOCALAPPDATA%\Programs\Tessel`에 설치되고 시작 메뉴에 등록됩니다. 관리자 권한은 필요 없습니다.
+빌드하려면 Rust와 Visual Studio C++ Build Tools가 있어야 합니다.
+
+업데이트해도 실행 중인 셸은 유지됩니다. 새 세션 호스트는 기존 세션을 모두 닫은 뒤부터 적용됩니다.
+
+## 주요 단축키
+
+| 기능 | 키 |
+|---|---|
+| 명령 팔레트 | Ctrl+Shift+P |
+| 핫키 창 열기/숨기기 (어디서나) | Ctrl+` |
+| 새 탭 / 프로필 선택 | Ctrl+Shift+T / Ctrl+Shift+Space |
+| 오른쪽 / 아래로 분할 | Alt+Shift++ / Alt+Shift+- |
+| 분할 창 이동 / 크기 조절 | Alt+방향키 / Alt+Shift+방향키 |
+| 분할 창 확대 / 닫기 | Ctrl+Shift+Z / Ctrl+Shift+W |
+| 검색 | Ctrl+Shift+F |
+| 이전 / 다음 명령 블록 | Ctrl+Alt+↑ / Ctrl+Alt+↓ |
+| 블록 출력 복사 / 다시 실행 / 접기 | Ctrl+Shift+O / Ctrl+Shift+R / Ctrl+Shift+B |
+| 설정 파일 열기 | Ctrl+, |
+| UI 완전히 종료 (셸은 유지) | Ctrl+Shift+Q |
+
+- 다시 실행은 명령을 프롬프트에 입력만 합니다. Enter를 눌러야 실행됩니다.
+- 왼쪽 여백의 색 막대가 명령 상태입니다. 초록은 성공, 빨강은 실패, 파랑은 실행 중이며 클릭하면 접힙니다.
+- 마우스를 쓰는 프로그램 안에서는 Shift를 누른 채 드래그하면 텍스트가 선택됩니다.
+- Ctrl+클릭으로 프로그램이 출력한 웹 링크를 엽니다.
+
+## 알아 둘 점
+
+- **창 닫기(X)**: 핫키가 켜져 있으면 숨기기만 합니다. 핫키나 시작 메뉴로 다시 엽니다.
+- **탭 닫기**: 셸과 그 안의 콘솔 프로그램을 종료합니다. 셸에서 연 GUI 프로그램은 남습니다.
+- **재부팅 후**: 프로세스는 되살릴 수 없습니다. 탭 배치, 작업 폴더, 이전 출력만 복원됩니다.
+- **화면 저장**: 복원을 위해 출력이 `%LOCALAPPDATA%\tessel`에 저장됩니다. 비밀 정보가 남는 것이 싫으면 `persist_output = false`로 끄세요. 끄면 저장된 출력도 지워집니다.
+- **관리자 권한**: 관리자로 실행한 Tessel은 일반 Tessel과 세션을 공유하지 않습니다.
+- **셸 통합**: PowerShell과 bash에서 모든 블록 기능이 동작합니다. cmd는 프롬프트와 작업 폴더만 인식합니다.
+
+## 개발
+
+구조와 크레이트 간 계약은 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)에 있습니다.
+
+```powershell
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+```
+
+`tools\ui-drive.ps1`은 실제 세션과 분리된 창을 띄워 키 입력과 스크린샷으로 UI를 점검합니다.

@@ -7,7 +7,7 @@ use std::ops::{Bound, Deref, Index, IndexMut, Range, RangeBounds};
 use serde::{Deserialize, Serialize};
 
 use crate::index::{Column, Line, Point};
-use crate::term::cell::{Flags, ResetDiscriminant};
+use crate::term::cell::{Cell, Flags, ResetDiscriminant};
 use crate::vte::ansi::{CharsetIndex, StandardCharset};
 
 pub mod resize;
@@ -288,6 +288,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
 
             // Rotate the entire line buffer upward.
             self.raw.rotate(-(positions as isize));
+            self.raw.prefetch_recycled();
 
             // Swap the fixed lines at the bottom back into position.
             let screen_lines = self.screen_lines() as i32;
@@ -447,6 +448,26 @@ impl<T> Grid<T> {
     pub fn cursor_cell(&mut self) -> &mut T {
         let point = self.cursor.point;
         &mut self[point.line][point.column]
+    }
+}
+
+/// Tessel: see [`Row::write_ascii`] and [`Row::write_wide`]. These write at the cursor without
+/// moving it.
+impl Grid<Cell> {
+    #[inline]
+    pub(crate) fn write_ascii(&mut self, text: &[u8]) -> bool {
+        let Cursor {
+            point, template, ..
+        } = &self.cursor;
+        self.raw[point.line].write_ascii(point.column.0, text, template)
+    }
+
+    #[inline]
+    pub(crate) fn write_wide(&mut self, c: char) -> bool {
+        let Cursor {
+            point, template, ..
+        } = &self.cursor;
+        self.raw[point.line].write_wide(point.column.0, c, template)
     }
 }
 

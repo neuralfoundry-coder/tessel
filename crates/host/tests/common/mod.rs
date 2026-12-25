@@ -7,6 +7,7 @@ use std::io::{BufReader, Write};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::PathBuf;
 use std::process::{Child, Command};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
@@ -17,6 +18,31 @@ use windows_sys::Win32::System::Threading::{
 
 pub const LIMIT: Duration = Duration::from_secs(40);
 pub const SCROLLBACK: u32 = 20_000;
+
+/// The host under test. The `bundled` test program runs a copy that has the bundled
+/// ConPTY beside it.
+fn host_exe() -> &'static PathBuf {
+    static EXE: OnceLock<PathBuf> = OnceLock::new();
+    EXE.get_or_init(|| {
+        let exe = PathBuf::from(env!("CARGO_BIN_EXE_tessel-host"));
+        if !bundled() {
+            return exe;
+        }
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("bundled");
+        let conpty = concat!(env!("CARGO_MANIFEST_DIR"), "/../../third_party/conpty");
+        std::fs::create_dir_all(&dir).unwrap();
+        let copy = dir.join("tessel-host.exe");
+        std::fs::copy(exe, &copy).unwrap();
+        for file in ["conpty.dll", "OpenConsole.exe"] {
+            std::fs::copy(PathBuf::from(conpty).join(file), dir.join(file)).unwrap();
+        }
+        copy
+    })
+}
+
+pub fn bundled() -> bool {
+    env!("CARGO_CRATE_NAME") == "bundled"
+}
 
 /// An isolated host. Dropping it kills that process and removes its state.
 pub struct Host {
@@ -40,7 +66,7 @@ impl Host {
     }
 
     fn launch(pipe: &str, dir: &PathBuf) -> Child {
-        Command::new(env!("CARGO_BIN_EXE_tessel-host"))
+        Command::new(host_exe())
             .env("TESSEL_PIPE", pipe)
             .env("TESSEL_STATE_DIR", dir)
             .env("TESSEL_SAVE_INTERVAL_MS", "500")

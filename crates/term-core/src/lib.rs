@@ -1,6 +1,7 @@
 //! Terminal state: VT emulation, scrollback, selection, search and command blocks.
 
 mod blocks;
+mod input;
 mod scan;
 mod snapshot;
 mod terminal;

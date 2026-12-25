@@ -1,6 +1,7 @@
 //! Sessions, clients, persistence, and the host's own lifetime.
 
 use crate::client::{ClientId, ClientOut};
+use crate::pty::Api;
 use crate::session::{Restore, Session};
 use crate::store::{Saved, State as SavedState, Store};
 use anyhow::{Context, Result};
@@ -23,6 +24,7 @@ const OUTPUT_INTERVAL: Duration = Duration::from_secs(30);
 const MAX_ENDED: usize = 100;
 
 pub struct Server {
+    console: Arc<Api>,
     state: Mutex<State>,
     /// Signaled whenever `state` changes.
     changed: Condvar,
@@ -63,7 +65,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Server {
-    pub fn new(store: Store) -> Arc<Server> {
+    pub fn new(store: Store, console: Api) -> Arc<Server> {
         let loaded = store.load();
         let mut ended = loaded.sessions;
         ended.sort_by_key(|s| s.id);
@@ -91,6 +93,7 @@ impl Server {
             crate::log(&format!("cleanup failed: {e:#}"));
         }
         Arc::new(Server {
+            console: Arc::new(console),
             state: Mutex::new(State {
                 saved,
                 next_id,
@@ -373,7 +376,7 @@ impl Server {
             s.next_id - 1
         });
         let server = Arc::downgrade(self);
-        let session = Session::spawn(id, spec, restore, move || {
+        let session = Session::spawn(id, spec, restore, &self.console, move || {
             if let Some(server) = server.upgrade() {
                 server.update(|s| s.dirty = true);
             }

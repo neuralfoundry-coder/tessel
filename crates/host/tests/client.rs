@@ -85,6 +85,35 @@ fn racing_clients_share_one_host_that_outlives_them() {
             other => panic!("{other:?}"),
         }
     }
+    // So must Ctrl+C, which a process can be born ignoring, along with its children.
+    client
+        .send(ClientMsg::Input {
+            id: info.id,
+            data: b"ping -t 127.0.0.1\r".into(),
+        })
+        .unwrap();
+    std::thread::sleep(Duration::from_secs(2));
+    client
+        .send(ClientMsg::Input {
+            id: info.id,
+            data: b"\x03".into(),
+        })
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    client
+        .send(ClientMsg::Input {
+            id: info.id,
+            data: b"echo inter^rupted\r".into(),
+        })
+        .unwrap();
+    seen.clear();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !String::from_utf8_lossy(&seen).contains("interrupted") {
+        assert!(Instant::now() < deadline, "Ctrl+C had no effect");
+        if let Ok(HostMsg::Output { data, .. }) = rx.recv_timeout(Duration::from_secs(1)) {
+            seen.extend(data);
+        }
+    }
     client.send(ClientMsg::Detach { id: info.id }).unwrap();
     // Dropping flushes: this must arrive although the client goes away at once.
     client

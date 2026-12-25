@@ -14,7 +14,9 @@ use windows_sys::Win32::System::IO::*;
 use windows_sys::Win32::System::Pipes::*;
 use windows_sys::Win32::System::Threading::*;
 
-const BUFFER: u32 = 64 * 1024;
+/// Kernel buffer per direction, and the most one write call sends. Holds a few output
+/// messages, so that both ends can work at the same time.
+const BUFFER: u32 = 256 * 1024;
 
 /// One end of a connected pipe. Clones share the connection.
 #[derive(Clone)]

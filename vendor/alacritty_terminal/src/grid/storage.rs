@@ -161,7 +161,28 @@ impl<T> Storage<T> {
         debug_assert!(count.unsigned_abs() <= self.inner.len());
 
         let len = self.inner.len();
-        self.zero = (self.zero as isize + count + len as isize) as usize % len;
+        // Tessel: neither `zero` nor `count` exceeds `len`, so no division is needed.
+        let mut zero = (self.zero as isize + count + len as isize) as usize;
+        while zero >= len {
+            zero -= len;
+        }
+        self.zero = zero;
+    }
+
+    /// Tessel: load the row that will be recycled two single-line scrolls from now. Once the
+    /// scrollback is large, waiting for that memory dominates the cost of a line of output.
+    #[inline]
+    pub fn prefetch_recycled(&self) {
+        let len = self.inner.len();
+        let index = if self.zero >= 2 {
+            self.zero
+        } else {
+            self.zero + len
+        }
+        .wrapping_sub(2);
+        if let Some(row) = self.inner.get(index) {
+            row.prefetch();
+        }
     }
 
     /// Rotate all existing lines down in history.

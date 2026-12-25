@@ -14,6 +14,7 @@ use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::vte::ansi::{self, Color as GridColor, NamedColor, Rgb};
 
 use crate::blocks::Fold;
+use crate::input::{ESC, set_attributes};
 use crate::scan::{Scanner, Sink, State};
 use crate::snapshot::{PRIVATE_OSC, unhex};
 use crate::text::{Match, Query, content_len, is_wrapped, push_row, range_text};
@@ -72,7 +73,7 @@ impl EventListener for Queue {
 /// Applies synchronized updates as they arrive. Holding them back would need a timer, and would
 /// make cursor positions stale when marks are placed.
 #[derive(Default)]
-struct NoSync;
+pub struct NoSync;
 
 impl ansi::Timeout for NoSync {
     fn set_timeout(&mut self, _: Duration) {}
@@ -115,7 +116,7 @@ struct Search {
 
 pub struct Terminal {
     pub(crate) term: Term<Queue>,
-    parser: ansi::Processor<NoSync>,
+    pub(crate) parser: ansi::Processor<NoSync>,
     pub(crate) scanner: Scanner,
     queue: Queue,
     /// Oldest first, so sorted by id. May include blocks whose rows are gone.
@@ -132,6 +133,8 @@ pub struct Terminal {
     pristine: bool,
     /// Inside a snapshot.
     restoring: bool,
+    /// Last character printed, which `REP` repeats.
+    pub(crate) last_char: Option<char>,
 }
 
 impl Terminal {
@@ -156,6 +159,7 @@ impl Terminal {
             search: None,
             pristine: true,
             restoring: false,
+            last_char: None,
         }
     }
 
@@ -275,6 +279,22 @@ impl Terminal {
         }
     }
 
+    /// Where the cursor is, even if the program hides it. `None` when scrolled out of view.
+    pub fn cursor_position(&self) -> Option<ViewPoint> {
+        self.cursor_in(&self.view())
+    }
+
+    fn cursor_in(&self, view: &View) -> Option<ViewPoint> {
+        let grid = self.term.grid();
+        let point = grid.cursor.point;
+        let row = view.row(point.line.0)?;
+        let on_spacer = grid[point].flags.contains(Flags::WIDE_CHAR_SPACER);
+        let col = point.column.0.saturating_sub(on_spacer.into());
+        Some(ViewPoint {
+            col: col as u16,
+            row: row as u16,
+        })
+    }
     fn cursor(&self, view: &View) -> Option<Cursor> {
         if !self.term.mode().contains(TermMode::SHOW_CURSOR) {
             return None;
@@ -286,16 +306,8 @@ impl Terminal {
             ansi::CursorShape::Beam => CursorShape::Beam,
             ansi::CursorShape::Hidden => return None,
         };
-        let grid = self.term.grid();
-        let point = grid.cursor.point;
-        let row = view.row(point.line.0)?;
-        let on_spacer = grid[point].flags.contains(Flags::WIDE_CHAR_SPACER);
-        let col = point.column.0.saturating_sub(on_spacer.into());
         Some(Cursor {
-            pos: ViewPoint {
-                col: col as u16,
-                row: row as u16,
-            },
+            pos: self.cursor_in(view)?,
             shape,
             blinking: style.blinking,
         })
@@ -675,9 +687,22 @@ impl Terminal {
 }
 
 impl Sink for Terminal {
-    fn feed(&mut self, bytes: &[u8]) {
+    fn text(&mut self, bytes: &[u8]) {
         self.pristine = false;
+        self.print(bytes);
+    }
+
+    fn sequence(&mut self, bytes: &[u8]) {
+        self.pristine = false;
+        if let [ESC, b'[', params @ .., b'm'] = bytes
+            && set_attributes(&mut self.term, params)
+        {
+            return;
+        }
         self.parser.advance(&mut self.term, bytes);
+        if let [ESC, b'[', params @ .., b'b'] = bytes {
+            self.repeat(params);
+        }
     }
 
     fn osc(&mut self, body: &[u8], bell: bool) -> Option<State> {
@@ -699,9 +724,10 @@ impl Sink for Terminal {
                 }
             }
             _ => {
-                self.feed(b"\x1b]");
-                self.feed(body);
-                self.feed(if bell { b"\x07" } else { b"\x1b\\" });
+                let end: &[u8] = if bell { b"\x07" } else { b"\x1b\\" };
+                for part in [b"\x1b]", body, end] {
+                    self.parser.advance(&mut self.term, part);
+                }
             }
         }
         None

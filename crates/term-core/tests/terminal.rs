@@ -557,6 +557,21 @@ fn colors_cursor_and_modes() {
 }
 
 #[test]
+fn cursor_position_ignores_visibility() {
+    let mut t = fed(10, 3, "1\r\n2\r\n3\r\n4한\x1b[D\x1b[?25l");
+    assert_eq!(t.frame().cursor, None);
+    // On the second half of a wide character, the first half counts, as in `frame()`.
+    assert_eq!(t.cursor_position(), Some(at(1, 2)));
+    t.advance(b"\x1b[?25h");
+    assert_eq!(
+        t.cursor_position(),
+        t.frame().cursor.map(|cursor| cursor.pos)
+    );
+    t.scroll(Scroll::Lines(1));
+    assert_eq!(t.cursor_position(), None);
+}
+
+#[test]
 fn synchronized_updates() {
     let mut t = term(20, 3);
     t.advance(format!("\x1b[?2026h\r\n{PROMPT}").as_bytes());

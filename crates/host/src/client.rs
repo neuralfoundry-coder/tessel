@@ -1,7 +1,7 @@
 //! Outbound side of one connected UI.
 
 use protocol::pipe::PipeStream;
-use protocol::{HostMsg, frame};
+use protocol::{HostMsg, SessionId, frame};
 use std::collections::VecDeque;
 use std::io::Write;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -9,8 +9,9 @@ use std::time::{Duration, Instant};
 
 pub type ClientId = u64;
 
-/// Producers wait while more than this many bytes are unsent.
-const HIGH_WATER: usize = 2 * 1024 * 1024;
+/// Producers wait while more than this many bytes are unsent. Everything queued is shown
+/// before the effect of a Ctrl+C, so this stays small.
+const HIGH_WATER: usize = 512 * 1024;
 /// A client that takes nothing for this long while others wait is disconnected.
 const STALL_LIMIT: Duration = Duration::from_secs(10);
 
@@ -133,7 +134,15 @@ impl ClientOut {
 }
 
 pub fn encode(msg: &HostMsg) -> Option<Arc<[u8]>> {
-    match frame::encode(msg) {
+    shared(frame::encode(msg))
+}
+
+pub fn encode_output(id: SessionId, seq: u64, data: &[u8]) -> Option<Arc<[u8]>> {
+    shared(frame::encode_output(id, seq, data))
+}
+
+fn shared(frame: std::io::Result<Vec<u8>>) -> Option<Arc<[u8]>> {
+    match frame {
         Ok(bytes) => Some(bytes.into()),
         Err(e) => {
             crate::log(&format!("dropped a message: {e}"));

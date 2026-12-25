@@ -342,6 +342,92 @@ fn close_spares_gui_programs_and_their_descendants() {
     }
 }
 
+/// The console and the terminal each reflow on their own, and must agree afterwards:
+/// a prompt drawn in the wrong row would overwrite output or shift the marks.
+#[test]
+fn marks_stay_with_their_text_across_resizes() {
+    if !bundled() {
+        // The console in Windows 11 26100 loses track of the cursor row when wrapped lines
+        // reflow, whatever flags it is given. The bundled one asks the terminal.
+        eprintln!("skipped: known limitation of the inbox console");
+        return;
+    }
+    let host = Host::start();
+    let mut ui = host.connect();
+    let id = ui.create(spec(POWERSHELL)).id;
+    ui.attach(id);
+    let mut expected = Vec::new();
+    for (i, (cols, rows)) in [(100, 30), (57, 30), (131, 18), (80, 40)]
+        .into_iter()
+        .enumerate()
+    {
+        ui.send(ClientMsg::Resize { id, cols, rows });
+        std::thread::sleep(Duration::from_millis(700));
+        let block = ui.run(id, &format!("1..8 | % {{ \"r{i} n$_ \" + 'w' * 90 }}"));
+        let output: Vec<_> = (1..=8)
+            .map(|n| format!("r{i} n{n} {}", "w".repeat(90)))
+            .collect();
+        expected.push((block.id, output));
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    ui.list();
+    let pane = ui.panes.get_mut(&id).unwrap();
+    for (block, output) in &expected {
+        let got = pane.term.block_output(*block).unwrap().replace('\r', "");
+        assert_eq!(
+            got.trim_end().lines().collect::<Vec<_>>(),
+            *output,
+            "block {block}"
+        );
+        assert!(pane.term.scroll_to_block(*block));
+        let frame = pane.term.frame();
+        let row = frame
+            .marks
+            .iter()
+            .position(|m| m.is_some_and(|m| m.block == *block))
+            .unwrap();
+        let cols = usize::from(frame.size.cols);
+        let line: String = frame.cells[row * cols..][..cols]
+            .iter()
+            .map(|c| c.ch)
+            .collect();
+        assert!(
+            line.starts_with("PS "),
+            "block {block} is marked at {line:?}"
+        );
+    }
+    let all = text(pane);
+    assert_eq!(all.matches(" n8 w").count(), 4, "{all}");
+}
+
+#[test]
+fn the_expected_console_is_in_use() {
+    let host = Host::start();
+    let mut ui = host.connect();
+    ui.create(spec(&["cmd.exe"]));
+    let log = std::fs::read_to_string(host.dir.join("host.log")).unwrap();
+    let want = if bundled() {
+        "bundled ConPTY"
+    } else {
+        "inbox ConPTY"
+    };
+    assert!(log.contains(want), "{log}");
+    let script = format!(
+        "(Get-CimInstance Win32_Process -Filter 'ParentProcessId={}').ExecutablePath",
+        host.process.id()
+    );
+    let children = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-Command", &script])
+        .output()
+        .unwrap();
+    let children = String::from_utf8_lossy(&children.stdout).to_lowercase();
+    assert_eq!(
+        children.contains(r"bundled\openconsole.exe"),
+        bundled(),
+        "{children}"
+    );
+}
+
 /// Ends the stand-in GUI process, and with it the shell it owns.
 struct KillOnDrop(u32, std::path::PathBuf);
 

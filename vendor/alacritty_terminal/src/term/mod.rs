@@ -1163,6 +1163,54 @@ impl<T> Term<T> {
     }
 }
 
+/// Tessel: faster equivalents of [`Handler::input`].
+impl<T: EventListener> Term<T> {
+    /// Input a run of printable ASCII (`0x20..=0x7e`).
+    pub fn input_ascii(&mut self, mut text: &[u8]) {
+        let bulk = self.mode & (TermMode::INSERT | TermMode::LINE_WRAP) == TermMode::LINE_WRAP
+            && self.grid.cursor.charsets[self.active_charset] == StandardCharset::Ascii;
+        let columns = self.columns();
+        while bulk && !text.is_empty() {
+            if self.grid.cursor.input_needs_wrap {
+                self.wrapline();
+            }
+            let column = self.grid.cursor.point.column.0;
+            let (now, rest) = text.split_at(cmp::min(text.len(), columns - column));
+            text = rest;
+            if self.grid.write_ascii(now) {
+                self.advance_cursor(now.len());
+            } else {
+                now.iter().for_each(|&byte| self.input(byte as char));
+            }
+        }
+        text.iter().for_each(|&byte| self.input(byte as char));
+    }
+
+    /// Input a character known to be two columns wide.
+    #[inline]
+    pub fn input_wide(&mut self, c: char) {
+        let cursor = &self.grid.cursor;
+        let fits = !cursor.input_needs_wrap && cursor.point.column.0 + 1 < self.columns();
+        if fits && !self.mode.contains(TermMode::INSERT) && self.grid.write_wide(c) {
+            self.advance_cursor(2);
+        } else {
+            self.input(c);
+        }
+    }
+
+    /// Move the cursor past `count` cells written in its row.
+    #[inline]
+    fn advance_cursor(&mut self, count: usize) {
+        let last_column = self.last_column();
+        let cursor = &mut self.grid.cursor;
+        cursor.point.column += count;
+        if cursor.point.column > last_column {
+            cursor.point.column = last_column;
+            cursor.input_needs_wrap = true;
+        }
+    }
+}
+
 impl<T> Dimensions for Term<T> {
     #[inline]
     fn columns(&self) -> usize {

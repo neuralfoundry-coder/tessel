@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::grid::GridCell;
 use crate::index::Column;
-use crate::term::cell::ResetDiscriminant;
+use crate::term::cell::{Cell, Flags, ResetDiscriminant};
 
 /// Tessel: a marker anchored to a logical position in a row.
 ///
@@ -186,6 +186,27 @@ impl<T> Row<T> {
         self.inner = vec;
     }
 
+    /// Tessel: ask the CPU to load the cells that a reset will visit.
+    #[inline]
+    pub(crate) fn prefetch(&self) {
+        #[cfg(target_arch = "x86_64")]
+        {
+            use std::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
+            const LINE: usize = 64;
+
+            let bytes = self.occ.max(1) * size_of::<T>();
+            let start = self.inner.as_ptr().cast::<i8>();
+            // SAFETY: a prefetch has no effect on memory, whatever the address.
+            unsafe {
+                for offset in (0..bytes).step_by(LINE) {
+                    _mm_prefetch::<_MM_HINT_T0>(start.wrapping_add(offset));
+                }
+                let last = self.inner.len().saturating_sub(1) * size_of::<T>();
+                _mm_prefetch::<_MM_HINT_T0>(start.wrapping_add(last));
+            }
+        }
+    }
+
     /// Check if all cells in the row are empty.
     #[inline]
     pub fn is_clear(&self) -> bool
@@ -202,6 +223,98 @@ impl<T> Row<T> {
         let mut split = self.inner.split_off(at);
         std::mem::swap(&mut split, &mut self.inner);
         split
+    }
+}
+
+/// Tessel: bulk writes for the common case of output that overwrites no wide characters.
+impl Row<Cell> {
+    /// Write printable ASCII from `column` on, with the attributes of `template`.
+    ///
+    /// Returns `false` without writing if a wide character is in the way.
+    #[inline]
+    pub(crate) fn write_ascii(&mut self, column: usize, text: &[u8], template: &Cell) -> bool {
+        self.write(
+            column,
+            text.len(),
+            template,
+            text.iter().map(|&b| (b as char, Flags::empty())),
+        )
+    }
+
+    /// Write a wide character and its spacer, with the attributes of `template`.
+    ///
+    /// Returns `false` without writing if another wide character is in the way.
+    #[inline]
+    pub(crate) fn write_wide(&mut self, column: usize, c: char, template: &Cell) -> bool {
+        let cells = [(c, Flags::WIDE_CHAR), (' ', Flags::WIDE_CHAR_SPACER)];
+        self.write(column, 2, template, cells.into_iter())
+    }
+
+    #[inline(always)]
+    fn write(
+        &mut self,
+        column: usize,
+        len: usize,
+        template: &Cell,
+        mut contents: impl Iterator<Item = (char, Flags)>,
+    ) -> bool {
+        // Cells from `occ` on are as `reset` or `new` left them: not wide, without extra.
+        let end = column + len;
+        let (used, clean) =
+            self.inner[column..end].split_at_mut(self.occ.clamp(column, end) - column);
+        if used.iter().any(|c| {
+            c.flags
+                .intersects(Flags::WIDE_CHAR | Flags::WIDE_CHAR_SPACER)
+        }) {
+            return false;
+        }
+
+        let &Cell {
+            fg,
+            bg,
+            flags,
+            ref extra,
+            ..
+        } = template;
+        for (cell, (c, layout)) in used.iter_mut().zip(contents.by_ref()) {
+            *cell = Cell {
+                c,
+                fg,
+                bg,
+                flags: flags | layout,
+                extra: extra.clone(),
+            };
+        }
+        if extra.is_none() {
+            for (cell, (c, layout)) in clean.iter_mut().zip(contents) {
+                // SAFETY: `cell` is a valid reference. Skipping the drop of the old value could
+                // at worst leak, and there is nothing to drop in a clean cell.
+                unsafe {
+                    ptr::write(
+                        cell,
+                        Cell {
+                            c,
+                            fg,
+                            bg,
+                            flags: flags | layout,
+                            extra: None,
+                        },
+                    )
+                };
+            }
+        } else {
+            for (cell, (c, layout)) in clean.iter_mut().zip(contents) {
+                *cell = Cell {
+                    c,
+                    fg,
+                    bg,
+                    flags: flags | layout,
+                    extra: extra.clone(),
+                };
+            }
+        }
+        self.occ = max(self.occ, end);
+        true
     }
 }
 

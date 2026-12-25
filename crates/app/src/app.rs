@@ -12,7 +12,10 @@ use anyhow::{Context as _, Result};
 use protocol::{Client, ClientMsg, HostMsg, PROTOCOL_VERSION, SessionId, SessionInfo, SpawnSpec};
 use render::{FontConfig, PaneView, Rect, Theme};
 use serde::{Deserialize, Serialize};
-use term_core::{BlockStatus, Event, Frame, Scroll, SelectionKind, Size, Terminal, ViewPoint};
+use term_core::{
+    BlockStatus, Cursor, CursorShape, Event, Frame, Scroll, SelectionKind, Size, Terminal,
+    ViewPoint,
+};
 use tessel_app::config::{self, Config, Profile};
 use tessel_app::hotkey::{self, HotkeyGuard};
 use tessel_app::input::{self, KeyInput, MouseButton, MouseInput};
@@ -32,7 +35,9 @@ use crate::gfx::{Gfx, Painted};
 use crate::platform;
 
 /// Messages buffered before the pipe reader blocks and pushes back on the host.
-const QUEUE: usize = 256;
+/// Each can hold 128 KB. Enough for the shell to keep running while a frame waits for
+/// the display, yet small, because everything queued delays the effect of Ctrl+C.
+const QUEUE: usize = 32;
 /// Longest time spent on shell output between two frames.
 const DRAIN_BUDGET: Duration = Duration::from_millis(12);
 const PANE_GAP: f32 = 4.0;
@@ -1559,11 +1564,25 @@ impl App {
         self.sync_sizes(&panes);
         self.toasts.retain(|(_, at)| at.elapsed() < TOAST);
 
+        let composing = self.preedit.as_ref().and(self.focused_id());
         let frames: Vec<(&Pane, Rc<Frame>)> = panes
             .iter()
             .filter_map(|pane| {
                 let session = self.sessions.get_mut(&pane.id)?;
-                Some((pane, session.frame()))
+                let mut frame = session.frame();
+                // Programs that hide the cursor still need the text being composed
+                // to appear where it will be typed.
+                if composing == Some(pane.id)
+                    && frame.cursor.is_none()
+                    && let Some(pos) = session.term.cursor_position()
+                {
+                    Rc::make_mut(&mut frame).cursor = Some(Cursor {
+                        pos,
+                        shape: CursorShape::Beam,
+                        blinking: false,
+                    });
+                }
+                Some((pane, frame))
             })
             .collect();
         let focus = self.focused_id();
@@ -1644,7 +1663,9 @@ impl App {
                 .iter()
                 .find(|(pane, _)| Some(pane.id) == focus)
                 .map(|(pane, frame)| {
-                    let pos = frame.cursor.map_or((0, 0), |c| (c.pos.col, c.pos.row));
+                    let hidden = || self.sessions.get(&pane.id)?.term.cursor_position();
+                    let at = frame.cursor.map(|c| c.pos).or_else(hidden);
+                    let pos = at.map_or((0, 0), |p| (p.col, p.row));
                     egui::Rect::from_min_size(
                         egui::pos2(
                             (pane.grid.x + f32::from(pos.0) * cell.0) / ppp,

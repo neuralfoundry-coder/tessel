@@ -4,6 +4,7 @@
 
 mod client;
 mod job;
+mod pty;
 mod server;
 mod session;
 mod shell;
@@ -63,14 +64,20 @@ fn run() -> Result<()> {
             log(&format!("panic at {}:{}", at.file(), at.line()));
         }
     }));
+    pty::enable_ctrl_c();
     // Do not pin the directory the UI was started from.
     if let Some(root) = std::env::var_os("SystemRoot") {
         let _ = std::env::set_current_dir(root);
     }
 
     let listener = bind(&name)?;
-    let server = Server::new(store);
-    log("started");
+    let console = pty::Api::best()?;
+    log(if console.bundled {
+        "started, bundled ConPTY"
+    } else {
+        "started, inbox ConPTY"
+    });
+    let server = Server::new(store, console);
 
     let on_end = server.clone();
     win::on_end_session(move || on_end.end_session());

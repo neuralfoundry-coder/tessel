@@ -1,13 +1,16 @@
 //! One shell in a ConPTY, its authoritative terminal, and its ordered stream.
 
-use crate::client::{ClientId, ClientOut, encode};
+use crate::client::{ClientId, ClientOut, encode, encode_output};
 use crate::job::Job;
+use crate::pty::{Api, Process, Pty, Started};
 use crate::shell;
 use crate::store::Saved;
 use anyhow::{Context, Result};
-use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
+use portable_pty::CommandBuilder;
 use protocol::{HostMsg, SessionId, SessionInfo, SpawnSpec, frame};
+use std::fs::File;
 use std::io::{Read, Write};
+use std::os::windows::io::AsRawHandle;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -18,7 +21,11 @@ use term_core::{BlockStatus, Event, Size, Terminal};
 
 /// Input the shell has not read yet. More than this is refused.
 const MAX_INPUT: usize = 64 * 1024 * 1024;
-const READ_CHUNK: usize = 64 * 1024;
+/// Most output handled at once. What arrives while the last chunk is being parsed forms
+/// the next one, so messages grow with the load and stay small without it.
+const READ_CHUNK: usize = 128 * 1024;
+/// Output the console may produce ahead of us.
+const PTY_BUFFER: u32 = 128 * 1024;
 /// How long to wait for the last output after the shell has ended.
 const DRAIN_LIMIT: Duration = Duration::from_secs(3);
 const MAX_SCROLLBACK: u32 = 1_000_000;
@@ -28,7 +35,7 @@ pub struct Session {
     pid: Option<u32>,
     inner: Mutex<Inner>,
     /// Taken when the shell ends. Also serializes resizes. Lock before `inner`.
-    master: Mutex<Option<Box<dyn MasterPty + Send>>>,
+    pty: Mutex<Option<Pty>>,
     input: Sender<Vec<u8>>,
     input_queued: Arc<AtomicUsize>,
     job: Option<Job>,
@@ -56,6 +63,7 @@ impl Session {
         id: SessionId,
         mut spec: SpawnSpec,
         restore: Option<Restore>,
+        console: &Arc<Api>,
         on_exit: impl FnOnce() + Send + 'static,
     ) -> Result<Arc<Session>> {
         let size = clamp(
@@ -76,19 +84,13 @@ impl Session {
             None => Terminal::new(size, spec.scrollback as usize),
         };
 
-        let command = command(&spec);
-        let pair = native_pty_system()
-            .openpty(pty_size(size))
-            .context("could not open a ConPTY")?;
-        let output = pair.master.try_clone_reader()?;
-        let input_pipe = pair.master.take_writer()?;
-        let child = pair.slave.spawn_command(command)?;
-        drop(pair.slave);
-
-        let job = child
-            .as_raw_handle()
-            .ok_or(std::io::ErrorKind::NotFound.into())
-            .and_then(Job::around);
+        let Started {
+            pty,
+            input: input_pipe,
+            output,
+            process,
+        } = Pty::start(console, size.cols, size.rows, PTY_BUFFER, &command(&spec))?;
+        let job = Job::around(process.handle().as_raw_handle());
         if let Err(e) = &job {
             crate::log(&format!("session {id}: no job object: {e}"));
         }
@@ -104,7 +106,7 @@ impl Session {
             .or_else(|| std::env::var("USERPROFILE").ok());
         let session = Arc::new(Session {
             id,
-            pid: child.process_id(),
+            pid: Some(process.id()),
             inner: Mutex::new(Inner {
                 term,
                 spec,
@@ -114,13 +116,13 @@ impl Session {
                 exit: None,
                 clients: Vec::new(),
             }),
-            master: Mutex::new(Some(pair.master)),
+            pty: Mutex::new(Some(pty)),
             input,
             input_queued: Arc::new(AtomicUsize::new(0)),
             job: job.ok(),
         });
 
-        let threads = session.start_threads(output, input_pipe, input_rx, child, on_exit);
+        let threads = session.start_threads(output, input_pipe, input_rx, process, on_exit);
         if threads.is_err() {
             session.kill();
         }
@@ -130,10 +132,10 @@ impl Session {
 
     fn start_threads(
         self: &Arc<Self>,
-        mut output: Box<dyn Read + Send>,
-        mut input_pipe: Box<dyn Write + Send>,
+        mut output: File,
+        mut input_pipe: File,
         input: Receiver<Vec<u8>>,
-        mut child: Box<dyn Child + Send + Sync>,
+        process: Process,
         on_exit: impl FnOnce() + Send + 'static,
     ) -> std::io::Result<()> {
         let thread = |name: &str| std::thread::Builder::new().name(format!("{name}-{}", self.id));
@@ -164,15 +166,15 @@ impl Session {
 
         let session = self.clone();
         thread("wait").spawn(move || {
-            let code = child.wait().ok().map(|s| s.exit_code());
+            let code = process.wait();
             // Closing the console ends whatever is still attached to it and lets the
             // output reach its end.
-            let master = session
-                .master
+            let pty = session
+                .pty
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .take();
-            drop(master);
+            drop(pty);
             let _ = drained.recv_timeout(DRAIN_LIMIT);
             session.finish(code);
             on_exit();
@@ -197,6 +199,9 @@ impl Session {
         if inner.exit.is_some() {
             return;
         }
+        // Sent first, so that clients parse it at the same time as we do. The lock keeps
+        // an attaching client from seeing the state in between.
+        inner.emit(|seq| encode_output(self.id, seq, data));
         let events = inner.guarded(|term| term.advance(data)).unwrap_or_default();
         for event in events {
             match event {
@@ -206,18 +211,12 @@ impl Session {
                 Event::Bell | Event::ClipboardStore(_) | Event::BlocksChanged => {}
             }
         }
-        let id = self.id;
-        inner.emit(|seq| HostMsg::Output {
-            id,
-            seq,
-            data: data.to_vec(),
-        });
     }
 
     fn finish(&self, code: Option<u32>) {
         let mut inner = self.lock();
         inner.exit = Some(code);
-        inner.broadcast(&HostMsg::Exited { id: self.id, code });
+        inner.broadcast(encode(&HostMsg::Exited { id: self.id, code }));
     }
 
     /// Queues input for the shell; false if too much is waiting already.
@@ -232,8 +231,8 @@ impl Session {
 
     pub fn resize(&self, cols: u16, rows: u16) -> Result<()> {
         let size = clamp(cols, rows);
-        let master = self.master.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(pty) = master.as_ref() else {
+        let pty = self.pty.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(pty) = pty.as_ref() else {
             return Ok(());
         };
         {
@@ -243,17 +242,19 @@ impl Session {
             }
             inner.guarded(|term| term.resize(size));
             (inner.spec.cols, inner.spec.rows) = (size.cols, size.rows);
-            let id = self.id;
-            inner.emit(|seq| HostMsg::Resized {
-                id,
-                seq,
-                cols: size.cols,
-                rows: size.rows,
+            let (id, Size { cols, rows }) = (self.id, size);
+            inner.emit(|seq| {
+                encode(&HostMsg::Resized {
+                    id,
+                    seq,
+                    cols,
+                    rows,
+                })
             });
         }
         // After the event, so that output for the new size always follows it, and
         // without `inner`, because the console may first need its output read.
-        pty.resize(pty_size(size))
+        pty.resize(size.cols, size.rows)
     }
 
     /// Sends the current state and everything after it, with no gap in between.
@@ -284,7 +285,7 @@ impl Session {
             job.end_console_programs();
         } else {
             // Without a job, closing the console ends everything attached to it.
-            self.master
+            self.pty
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .take();
@@ -315,19 +316,16 @@ impl Session {
 }
 
 impl Inner {
-    fn emit(&mut self, msg: impl FnOnce(u64) -> HostMsg) {
+    /// Sends the next message of the stream to everyone attached.
+    fn emit(&mut self, frame: impl FnOnce(u64) -> Option<Arc<[u8]>>) {
         self.seq += 1;
         if !self.clients.is_empty() {
-            let msg = msg(self.seq);
-            self.broadcast(&msg);
+            self.broadcast(frame(self.seq));
         }
     }
 
-    fn broadcast(&self, msg: &HostMsg) {
-        if self.clients.is_empty() {
-            return;
-        }
-        if let Some(frame) = encode(msg) {
+    fn broadcast(&self, frame: Option<Arc<[u8]>>) {
+        if let Some(frame) = frame {
             for client in &self.clients {
                 client.send_frame(frame.clone());
             }
@@ -377,15 +375,6 @@ fn clamp(cols: u16, rows: u16) -> Size {
     Size {
         cols: cols.clamp(2, 2000),
         rows: rows.clamp(1, 2000),
-    }
-}
-
-fn pty_size(size: Size) -> PtySize {
-    PtySize {
-        rows: size.rows,
-        cols: size.cols,
-        pixel_width: 0,
-        pixel_height: 0,
     }
 }
 

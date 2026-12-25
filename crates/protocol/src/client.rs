@@ -141,7 +141,7 @@ impl Client {
             .name("tessel-receive".into())
             .spawn(move || {
                 let mut r = BufReader::with_capacity(64 * 1024, input.clone());
-                while let Ok(Some(msg)) = frame::read::<HostMsg>(&mut r) {
+                while let Ok(Some(msg)) = frame::read_host(&mut r) {
                     on_msg(msg);
                 }
                 input.shutdown();

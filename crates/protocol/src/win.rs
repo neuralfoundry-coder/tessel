@@ -180,7 +180,9 @@ impl Drop for UserOnly {
 /// when that job allows it. Returns the process handle.
 pub fn spawn_detached(exe: &Path) -> anyhow::Result<OwnedHandle> {
     let app = wide(exe);
-    let base = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
+    // Not CREATE_NEW_PROCESS_GROUP: that makes the process, and every shell it starts,
+    // ignore Ctrl+C.
+    let base = DETACHED_PROCESS;
     let start = |flags| -> io::Result<OwnedHandle> {
         let mut cmdline: Vec<u16> = wide(format!("\"{}\"", exe.display()));
         // SAFETY: zero is valid for these plain structs. Strings are
