@@ -20,6 +20,7 @@ use tessel_app::hotkey::{self, HotkeyGuard};
 use tessel_app::input::{self, KeyInput, MouseButton, MouseInput};
 use tessel_app::keymap::{Action, Keymap};
 use tessel_app::layout::{Axis, CloseOutcome, Direction, DividerId, PaneTree};
+use tessel_app::look;
 use tessel_app::palette::{self, PaletteCommand, PaletteItem};
 use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
@@ -38,7 +39,7 @@ use crate::chrome::{
 use crate::gfx::{Gfx, Painted};
 use crate::keys::{self, Clipboard};
 use crate::platform;
-use crate::settings::Settings;
+use crate::settings::{self, Settings};
 use crate::windows::{self, Dropped, Placement, Saved, Slot, Tab};
 
 /// Messages buffered before the pipe reader blocks and pushes back on the host.
@@ -143,6 +144,8 @@ pub struct App {
     proxy: EventLoopProxy<UserEvent>,
     slot: Slot,
     config: Config,
+    /// The settings as saved, while `config` shows ones that are still being changed.
+    saved_config: Option<Config>,
     theme: Theme,
     keymap: Keymap,
     font_delta: f32,
@@ -151,6 +154,8 @@ pub struct App {
     keys: Option<keys::Guard>,
 
     window: Option<Arc<Window>>,
+    /// The window must be made anew to get a transparent background.
+    reopen: bool,
     gfx: Option<Gfx>,
     egui: egui::Context,
     egui_state: Option<egui_winit::State>,
@@ -197,7 +202,8 @@ impl App {
             Config::default()
         });
         let (keymap, problems) = Keymap::new(config.shortcuts, &config.keys);
-        toasts.extend(problems.into_iter().map(|p| (p, Instant::now())));
+        let problems = problems.into_iter().chain(config.warnings.iter().cloned());
+        toasts.extend(problems.map(|p| (p, Instant::now())));
         let events = proxy.clone();
         let watcher = config::watch(move |result| {
             let _ = events.send_event(UserEvent::Config(result));
@@ -213,12 +219,14 @@ impl App {
             slot,
             theme: config.theme(),
             config,
+            saved_config: None,
             keymap,
             font_delta: 0.0,
             _watcher: watcher.ok(),
             hotkey: None,
             keys: None,
             window: None,
+            reopen: false,
             gfx: None,
             egui: egui::Context::default(),
             egui_state: None,
@@ -417,6 +425,8 @@ impl App {
                 if let Some(session) = self.sessions.get_mut(&id) {
                     let scrollback = session.info.spec.scrollback as usize;
                     session.term = Terminal::new(Size { cols, rows }, scrollback);
+                    let cursor = self.config.cursor;
+                    session.term.set_default_cursor(cursor.shape, cursor.blink);
                     // Old events, such as clipboard writes, must not fire again.
                     for event in session.term.advance(&data) {
                         match event {
@@ -657,7 +667,7 @@ impl App {
             let scale = self.scale();
             let placement = self.placement().map(|p| Placement {
                 x: x - (120.0 * scale) as i32,
-                y: y - (chrome::TITLE_BAR * 1.5 * scale) as i32,
+                y: y - (chrome::MAC_BAR / 2.0 * scale) as i32,
                 maximized: false,
                 ..p
             });
@@ -945,36 +955,31 @@ impl App {
         ((w * 10.0 + gutter) as u32, (h * 3.0) as u32)
     }
 
-    fn iterm(&self) -> bool {
-        self.config.appearance == Style::Iterm2
+    fn mac(&self) -> bool {
+        self.config.appearance == Style::Mac
     }
 
-    /// Whether this window draws its own title bar.
-    fn title_bar(&self) -> bool {
+    /// Whether this window has no system frame and draws its own buttons.
+    fn own_frame(&self) -> bool {
         let fullscreen = self
             .window
             .as_ref()
             .is_some_and(|w| w.fullscreen().is_some());
-        self.iterm() && !self.dropdown && !fullscreen
+        self.mac() && !self.dropdown && !fullscreen
     }
 
-    /// Height of the title and tab bars in points.
+    /// Height of the bar above the panes in points.
     fn top(&self) -> f32 {
-        if !self.iterm() {
+        if !self.mac() {
             return chrome::TAB_BAR;
         }
-        let title = if self.title_bar() {
-            chrome::TITLE_BAR
-        } else {
-            0.0
-        };
-        title + chrome::ITERM_TABS
+        chrome::MAC_BAR
     }
 
     /// The window edge under the mouse, for windows without a system frame.
     fn edge_at(&self) -> Option<ResizeDirection> {
         let window = self.window.as_ref()?;
-        if !self.title_bar() || window.is_maximized() || !matches!(self.mouse.drag, Drag::None) {
+        if !self.own_frame() || window.is_maximized() || !matches!(self.mouse.drag, Drag::None) {
             return None;
         }
         let size = window.inner_size();
@@ -1018,8 +1023,10 @@ impl App {
         };
         let (cell_w, cell_h) = self.cell();
         let gutter = (chrome::GUTTER * self.scale()).round();
-        let pad = (3.0 * self.scale()).round();
-        let head = if self.iterm() && rects.len() > 1 {
+        let extra = (self.config.padding * self.scale()).round();
+        let pad = (3.0 * self.scale()).round() + extra;
+        let side = gutter + extra;
+        let head = if self.mac() && rects.len() > 1 {
             (chrome::PANE_TITLE * self.scale()).round()
         } else {
             0.0
@@ -1028,9 +1035,9 @@ impl App {
             .into_iter()
             .map(|(id, rect)| {
                 let grid = Rect {
-                    x: rect.x + gutter,
+                    x: rect.x + side,
                     y: rect.y + head + pad,
-                    w: (rect.w - gutter * 2.0).max(cell_w),
+                    w: (rect.w - side * 2.0).max(cell_w),
                     h: (rect.h - head - pad * 2.0).max(cell_h),
                 };
                 let size = Size {
@@ -1049,6 +1056,10 @@ impl App {
 
     /// Asks the host to resize visible sessions whose pane changed size.
     fn sync_sizes(&mut self, panes: &[Pane]) {
+        // Programs redraw at each new size, so wait until the user has settled on one.
+        if self.saved_config.is_some() {
+            return;
+        }
         for pane in panes {
             if let Some(session) = self.sessions.get_mut(&pane.id)
                 && session.seq.is_some()
@@ -1191,7 +1202,9 @@ impl App {
                         self.toast(format!("저장된 환경 변수를 읽지 못했습니다: {error:#}"));
                         Vec::new()
                     });
-                    self.overlay = Overlay::Settings(Settings::new(vars));
+                    let fonts = self.gfx.as_ref().map(|g| g.text.families());
+                    self.overlay =
+                        Overlay::Settings(Settings::new(vars, fonts.unwrap_or_default()));
                 }
             }
             Action::OpenConfig => {
@@ -1203,6 +1216,14 @@ impl App {
                 });
                 if let Err(error) = opened {
                     self.toast(format!("설정 파일을 열지 못했습니다: {error:#}"));
+                }
+            }
+            Action::OpenSftp => {
+                let opened = std::env::current_exe().and_then(|exe| {
+                    std::process::Command::new(exe.with_file_name("tessel-sftp.exe")).spawn()
+                });
+                if let Err(error) = opened {
+                    self.toast(format!("SFTP를 열지 못했습니다: {error}"));
                 }
             }
         }
@@ -1302,6 +1323,10 @@ impl App {
         }
         self.overlay = Overlay::None;
         self.overlay_rect = None;
+        // Changes that were not finished do not count.
+        if let Some(saved) = self.saved_config.take() {
+            self.apply_config(saved);
+        }
         self.egui.memory_mut(|m| m.stop_text_input());
         self.redraw();
     }
@@ -1548,11 +1573,23 @@ impl App {
                 }
             }
             Command::DropTab(index) => self.move_tab_out(index),
-            Command::Set(key, value) => {
-                if let Err(error) = config::set(key, value) {
-                    self.toast(format!("설정을 바꾸지 못했습니다: {error:#}"));
+            Command::Preview(config) => {
+                let old = self.apply_config(*config);
+                self.saved_config.get_or_insert(old);
+            }
+            Command::Set(edits) => {
+                let saved = self.saved_config.take();
+                match config::update(&edits) {
+                    Ok(config) => _ = self.apply_config(config),
+                    Err(error) => {
+                        if let Some(saved) = saved {
+                            self.apply_config(saved);
+                        }
+                        self.toast(format!("설정을 바꾸지 못했습니다: {error:#}"));
+                    }
                 }
             }
+            Command::LoadFont(name) => self.load_sample(&name),
             Command::SaveVars(vars) => match protocol::vars::save(&vars) {
                 Ok(()) => self.toast("환경 변수를 저장했습니다. 새로 여는 탭부터 적용됩니다."),
                 Err(error) => self.toast(format!("환경 변수를 저장하지 못했습니다: {error:#}")),
@@ -1635,7 +1672,30 @@ impl App {
                 return;
             }
         };
+        if let Some(saved) = &mut self.saved_config {
+            *saved = config;
+        } else {
+            self.apply_config(config);
+        }
+    }
+
+    /// Puts settings into effect and returns the previous ones.
+    fn apply_config(&mut self, config: Config) -> Config {
         let old = std::mem::replace(&mut self.config, config);
+        for warning in self.config.warnings.clone() {
+            if !old.warnings.contains(&warning) {
+                self.toast(warning);
+            }
+        }
+        if old.font.size_pt != self.config.font.size_pt {
+            self.font_delta = 0.0;
+        }
+        for session in self.sessions.values_mut() {
+            let cursor = self.config.cursor;
+            session.term.set_default_cursor(cursor.shape, cursor.blink);
+        }
+        let opaque = self.gfx.as_ref().is_some_and(|g| g.transparent.is_none());
+        self.reopen = opaque && self.config.opacity < 1.0;
         let (keymap, problems) = Keymap::new(self.config.shortcuts, &self.config.keys);
         self.keymap = keymap;
         for problem in problems {
@@ -1655,16 +1715,42 @@ impl App {
             let enabled = self.config.persist_output;
             self.send(ClientMsg::SetPersistOutput { enabled });
         }
+        old
+    }
+
+    /// Lets the settings show a line in one of the installed fonts.
+    fn load_sample(&mut self, family: &str) {
+        let file = self.gfx.as_ref().and_then(|g| g.text.font_file(family));
+        let name = settings::sample_name(family);
+        let mut fonts = vec![egui::epaint::text::InsertFontFamily {
+            family: egui::FontFamily::Name(name.clone().into()),
+            priority: egui::epaint::text::FontPriority::Highest,
+        }];
+        let data = match file.filter(|(data, _)| settings::can_sample(data)) {
+            Some((data, index)) => egui::FontData {
+                index,
+                ..egui::FontData::from_owned(data)
+            },
+            // Without a sample of its own, it is shown like the rest of the window.
+            None => {
+                fonts.truncate(1);
+                match self.gfx.as_ref().and_then(|g| g.text.font_file("Segoe UI")) {
+                    Some((data, index)) => egui::FontData {
+                        index,
+                        ..egui::FontData::from_owned(data)
+                    },
+                    None => return,
+                }
+            }
+        };
+        self.egui
+            .add_font(egui::epaint::text::FontInsert::new(&name, data, fonts));
     }
 
     fn apply_theme(&self) {
         chrome::apply_theme(&self.egui, &self.theme);
         if let Some(window) = &self.window {
-            window.set_theme(Some(if chrome::is_dark(&self.theme) {
-                winit::window::Theme::Dark
-            } else {
-                winit::window::Theme::Light
-            }));
+            look::apply_title_bar(window, &self.theme);
         }
     }
 
@@ -1673,13 +1759,13 @@ impl App {
     /// Uses the system frame, or none when the window draws its own title bar.
     fn apply_frame(&self) {
         if let Some(window) = &self.window {
-            window.set_undecorated_shadow(self.iterm());
-            window.set_corner_preference(if self.iterm() {
+            window.set_undecorated_shadow(self.mac());
+            window.set_corner_preference(if self.mac() {
                 CornerPreference::Round
             } else {
                 CornerPreference::Default
             });
-            window.set_decorations(!self.iterm());
+            window.set_decorations(!self.mac());
         }
     }
 
@@ -1701,7 +1787,8 @@ impl App {
             .with_visible(false)
             .with_window_icon(icon(32))
             .with_taskbar_icon(icon(256))
-            .with_decorations(!self.iterm())
+            .with_decorations(!self.mac())
+            .with_no_redirection_bitmap(self.config.opacity < 1.0)
             .with_min_inner_size(PhysicalSize::new(320, 200));
         let number = self.slot.number;
         let own = windows::load(number).and_then(|saved| saved.placement);
@@ -1730,7 +1817,10 @@ impl App {
             self.slot.label(handle.hwnd.get() as _);
         }
         self.apply_frame();
-        let gfx = Gfx::new(window.clone(), &self.font())?;
+        let gfx = Gfx::new(window.clone(), &self.font(), self.config.opacity < 1.0)?;
+        if gfx.transparent == Some(false) {
+            self.toast("이 그래픽 장치에서는 투명한 배경을 쓸 수 없습니다.");
+        }
         self.new_egui(&window, gfx.max_texture_side());
         self.gfx = Some(gfx);
         self.apply_theme();
@@ -1738,6 +1828,32 @@ impl App {
         window.focus_window();
         self.redraw();
         Ok(())
+    }
+
+    /// Replaces the window by one that can have a transparent background, in the same place.
+    fn reopen_window(&mut self, event_loop: &ActiveEventLoop) {
+        self.layout_dirty = true;
+        self.save_layout();
+        self.dropdown = false;
+        self.saved_placement = None;
+        self.gfx = None;
+        self.egui_state = None;
+        let old = self.window.take();
+        if let Err(error) = self.open_window(event_loop) {
+            // The shells keep running in the host, so exiting loses nothing.
+            platform::error_box(&format!("창을 다시 열지 못했습니다.\n\n{error:#}"));
+            event_loop.exit();
+        }
+        drop(old);
+    }
+
+    /// Opacity of the background, as far as the window can do it.
+    fn opacity(&self) -> f32 {
+        let able = self
+            .gfx
+            .as_ref()
+            .is_some_and(|g| g.transparent == Some(true));
+        if able { self.config.opacity } else { 1.0 }
     }
 
     /// egui uploads each texture once, so a new GPU device needs a new context.
@@ -1759,8 +1875,8 @@ impl App {
         let Some(window) = self.window.clone() else {
             return;
         };
-        self.gfx = None;
-        match Gfx::new(window.clone(), &self.font()) {
+        let transparent = self.gfx.take().is_some_and(|g| g.transparent.is_some());
+        match Gfx::new(window.clone(), &self.font(), transparent) {
             Ok(gfx) => {
                 self.new_egui(&window, gfx.max_texture_side());
                 self.gfx = Some(gfx);
@@ -1968,14 +2084,7 @@ impl App {
 
         let cell = self.cell();
         let edge = self.edge_at().filter(|_| self.egui.dragged_id().is_none());
-        let title = self.title_bar().then(|| {
-            let Some(tab) = self.tabs.get(self.active) else {
-                return "Tessel".to_owned();
-            };
-            let size = panes.iter().find(|p| p.id == tab.focus).map(|p| p.size);
-            let size = size.map_or(String::new(), |s| format!(" — {}×{}", s.cols, s.rows));
-            self.tab_title(tab) + &size
-        });
+        let own_frame = self.own_frame();
         let tabs = self
             .tabs
             .iter()
@@ -1984,6 +2093,10 @@ impl App {
                 TabView {
                 id: tab.tree.sessions()[0],
                 title: self.tab_title(tab),
+                shortcut: u8::try_from(index + 1)
+                    .ok()
+                    .filter(|n| *n <= 8)
+                    .and_then(|n| self.keymap.shortcut(Action::SelectTab(n))),
                 badge: (index != self.active)
                     .then(|| self.sessions.get(&tab.focus))
                     .flatten()
@@ -2009,7 +2122,7 @@ impl App {
             theme: &self.theme,
             config: &self.config,
             style: self.config.appearance,
-            title,
+            own_frame,
             window_focused: self.focused,
             hover: self.mouse.active && typing && matches!(self.mouse.drag, Drag::None),
             top: self.top(),
@@ -2036,6 +2149,7 @@ impl App {
             cell,
             toasts: self.toasts.iter().map(|(t, _)| t.clone()).collect(),
             connecting: !self.ready,
+            transparency: self.gfx.as_ref().and_then(|g| g.transparent),
         };
 
         let blinking = frames.iter().any(|(pane, frame)| {
@@ -2095,6 +2209,7 @@ impl App {
         });
         drop(view);
 
+        let opacity = self.opacity();
         let views: Vec<PaneView<'_>> = frames
             .iter()
             .map(|(pane, frame)| {
@@ -2105,6 +2220,7 @@ impl App {
                     theme: &self.theme,
                     focused,
                     cursor_on: cursor_on || !focused,
+                    transparent: opacity < 1.0,
                     preedit: self.preedit.as_deref().filter(|p| focused && !p.is_empty()),
                 }
             })
@@ -2113,7 +2229,7 @@ impl App {
         let mut textures = full.textures_delta;
         let painted = self.gfx.as_mut().map_or(Painted::Hidden, |gfx| {
             gfx.paint(
-                self.theme.bg,
+                (self.theme.bg, opacity),
                 &views,
                 &primitives,
                 &mut textures,
@@ -2182,7 +2298,9 @@ impl App {
             Some(session) => session.term.modes(),
             None => return,
         };
-        if let Some(bytes) = input::encode_key(&key, self.mods, &modes) {
+        let bytes = input::shift_enter(&key, self.mods, self.config.shift_enter)
+            .or_else(|| input::encode_key(&key, self.mods, &modes));
+        if let Some(bytes) = bytes {
             self.type_bytes(bytes);
         }
     }
@@ -2505,10 +2623,22 @@ impl ApplicationHandler<UserEvent> for App {
         }
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
-        let Some(window) = self.window.clone() else {
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        // Events of a window that has been replaced may still arrive.
+        let Some(window) = self.window.clone().filter(|w| w.id() == id) else {
             return;
         };
+        if let WindowEvent::KeyboardInput { event, .. } = &event
+            && let Overlay::Settings(settings) = &mut self.overlay
+            && settings.capturing()
+        {
+            let key = KeyInput::from(event);
+            if key.pressed {
+                settings.capture(&key, self.mods);
+                window.request_redraw();
+            }
+            return;
+        }
         let overlay = !matches!(self.overlay, Overlay::None);
         // Without an overlay the shell owns the keyboard; egui would otherwise use
         // Tab and the arrow keys to move its own focus.
@@ -2621,6 +2751,9 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if std::mem::take(&mut self.reopen) && self.saved_config.is_none() {
+            self.reopen_window(event_loop);
+        }
         self.save_layout();
         event_loop.set_control_flow(match self.repaint_at {
             Some(at) if self.visible => ControlFlow::WaitUntil(at),

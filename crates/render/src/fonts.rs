@@ -15,7 +15,7 @@ use cosmic_text::{
 };
 use unicode_script::UnicodeScript as _;
 
-use crate::{FontConfig, procedural};
+use crate::{FontConfig, FontFamily, procedural};
 
 pub const BOLD: u8 = 1;
 pub const ITALIC: u8 = 2;
@@ -172,6 +172,36 @@ impl Fonts {
                 .max(0),
             strike_y: (baseline - strike.round() as i32 - stroke / 2).clamp(0, cell_h - 1),
         };
+    }
+
+    pub fn families(&self) -> Vec<FontFamily> {
+        let mut found = std::collections::BTreeMap::new();
+        for face in self.system.db().faces() {
+            // The first name is the English one. `@` marks the variants for vertical text.
+            let Some((name, _)) = face.families.first().filter(|(n, _)| !n.starts_with('@')) else {
+                continue;
+            };
+            // Not every fixed-width font says so.
+            let lower = name.to_lowercase();
+            let named = ["mono", "coding", "code", "consol"]
+                .iter()
+                .any(|word| lower.contains(word));
+            *found.entry(name).or_insert(false) |= face.monospaced || named;
+        }
+        let family = |(name, monospaced): (&String, bool)| FontFamily {
+            name: name.clone(),
+            monospaced,
+        };
+        found.into_iter().map(family).collect()
+    }
+
+    pub fn file(&self, family: &str) -> Option<(Vec<u8>, u32)> {
+        let db = self.system.db();
+        let id = db.query(&fontdb::Query {
+            families: &[Family::Name(family)],
+            ..Default::default()
+        })?;
+        db.with_face_data(id, |data, index| (data.to_vec(), index))
     }
 
     /// The family's name as installed, ignoring case; `None` when it is missing.

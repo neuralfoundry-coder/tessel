@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, anyhow, bail};
 use render::{FontConfig, Theme};
 use serde::{Deserialize, Deserializer, de};
+use term_core::CursorShape;
 use toml::Spanned;
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_SUCCESS, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
@@ -32,17 +33,37 @@ use crate::keymap::parse_chord;
 
 const DEFAULT_THEME: &str = "Tessel Dark";
 const DEFAULT_PROFILE: &str = "Windows PowerShell";
-const FONT_SIZES: RangeInclusive<f32> = 6.0..=72.0;
-const LINE_HEIGHTS: RangeInclusive<f32> = 0.8..=2.0;
+pub const FONT_SIZES: RangeInclusive<f32> = 6.0..=72.0;
+pub const LINE_HEIGHTS: RangeInclusive<f32> = 0.8..=2.0;
+pub const PADDINGS: RangeInclusive<f32> = 0.0..=40.0;
+/// Text on a background fainter than this could no longer be read.
+pub const OPACITIES: RangeInclusive<f32> = 0.3..=1.0;
 /// Upper bound chosen for memory: each line costs a few kilobytes in both processes.
-const SCROLLBACKS: RangeInclusive<u32> = 100..=200_000;
+pub const SCROLLBACKS: RangeInclusive<u32> = 100..=200_000;
 
 /// Which terminal the shortcuts or the window follow.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Style {
     #[default]
     Windows,
-    Iterm2,
+    Mac,
+}
+
+/// What Shift+Enter sends.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ShiftEnter {
+    /// Whatever the running program can make out.
+    #[default]
+    Auto,
+    Newline,
+    Enter,
+}
+
+/// How the cursor looks until a program chooses for itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CursorConfig {
+    pub shape: CursorShape,
+    pub blink: bool,
 }
 
 /// What the close button of a window does.
@@ -76,8 +97,16 @@ pub struct Config {
     pub capslock_hangul: bool,
     /// Win+C and Win+V copy and paste while a window has the focus.
     pub win_copy_paste: bool,
+    pub shift_enter: ShiftEnter,
+    pub cursor: CursorConfig,
+    /// Space around the text in addition to the usual margin, in points.
+    pub padding: f32,
+    /// Of the background; text stays opaque.
+    pub opacity: f32,
     /// Key chord to action id; see [`crate::keymap::Keymap::new`].
     pub keys: BTreeMap<String, String>,
+    /// Values that were not understood and replaced by their defaults.
+    pub warnings: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -158,15 +187,7 @@ impl Config {
                 1.0,
             )?,
         };
-        let style =
-            |value: Option<Spanned<String>>| match value.as_ref().map(|v| v.get_ref().as_str()) {
-                None | Some("windows") => Ok(Style::Windows),
-                Some("iterm2") => Ok(Style::Iterm2),
-                Some(other) => Err(fail(
-                    &value.as_ref().map(Spanned::span).unwrap_or_default(),
-                    format!("`{other}`은(는) 쓸 수 없습니다. windows 또는 iterm2로 쓰세요"),
-                )),
-            };
+        let mut warnings = Vec::new();
         let close_button = match &raw.close_button {
             None => CloseButton::default(),
             Some(value) => match value.get_ref().as_str() {
@@ -180,8 +201,54 @@ impl Config {
                 }
             },
         };
-        let appearance = style(raw.appearance)?;
-        let shortcuts = style(raw.shortcuts)?;
+        // A style or theme that this version does not have must not void the other settings.
+        let mut style = |value: Option<Spanned<String>>| {
+            let Some(value) = value else {
+                return Style::default();
+            };
+            match value.get_ref().as_str() {
+                "windows" => Style::Windows,
+                "mac" => Style::Mac,
+                other => {
+                    let message = format!(
+                        "`{other}` 스타일이 없어 windows를 사용합니다. windows 또는 mac으로 쓰세요"
+                    );
+                    warnings.push(fail(&value.span(), message).to_string());
+                    Style::default()
+                }
+            }
+        };
+        let appearance = style(raw.appearance);
+        let shortcuts = style(raw.shortcuts);
+        let one_of = |value: &Option<Spanned<String>>, known: &[&str]| match value {
+            None => Ok(0),
+            Some(value) => {
+                let found = known.iter().position(|k| k == value.get_ref());
+                found.ok_or_else(|| {
+                    let message = format!(
+                        "`{}`은(는) 쓸 수 없습니다. {} 중 하나로 쓰세요",
+                        value.get_ref(),
+                        known.join(", ")
+                    );
+                    fail(&value.span(), message)
+                })
+            }
+        };
+        let shift_enter = match one_of(&raw.shift_enter, &["auto", "newline", "enter"])? {
+            0 => ShiftEnter::Auto,
+            1 => ShiftEnter::Newline,
+            _ => ShiftEnter::Enter,
+        };
+        let cursor = CursorConfig {
+            shape: match one_of(&raw.cursor.shape, &["block", "beam", "underline"])? {
+                0 => CursorShape::Block,
+                1 => CursorShape::Beam,
+                _ => CursorShape::Underline,
+            },
+            blink: raw.cursor.blink.unwrap_or(false),
+        };
+        let padding = in_range(text, "window.padding", raw.window.padding, PADDINGS, 0.0)?;
+        let opacity = in_range(text, "window.opacity", raw.window.opacity, OPACITIES, 1.0)?;
         let scrollback = in_range(text, "scrollback", raw.scrollback, SCROLLBACKS, 10_000)?;
 
         let mut themes = builtin_themes();
@@ -194,14 +261,13 @@ impl Config {
         let theme = match raw.theme {
             Some(name) if !themes.contains_key(name.get_ref()) => {
                 let known: Vec<_> = themes.keys().map(String::as_str).collect();
-                return Err(fail(
-                    &name.span(),
-                    format!(
-                        "`{}` 테마가 없습니다. 사용할 수 있는 테마: {}",
-                        name.get_ref(),
-                        known.join(", ")
-                    ),
-                ));
+                let message = format!(
+                    "`{}` 테마가 없어 {DEFAULT_THEME}를 사용합니다. 사용할 수 있는 테마: {}",
+                    name.get_ref(),
+                    known.join(", ")
+                );
+                warnings.push(fail(&name.span(), message).to_string());
+                DEFAULT_THEME.to_owned()
             }
             Some(name) => name.into_inner(),
             None => DEFAULT_THEME.to_owned(),
@@ -271,7 +337,12 @@ impl Config {
             copy_on_select: raw.copy_on_select.unwrap_or(false),
             capslock_hangul: raw.capslock_hangul.unwrap_or(true),
             win_copy_paste: raw.win_copy_paste.unwrap_or(true),
+            shift_enter,
+            cursor,
+            padding,
+            opacity,
             keys: raw.keys,
+            warnings,
         })
     }
 
@@ -300,37 +371,124 @@ pub fn config_path() -> anyhow::Result<PathBuf> {
     std::path::absolute(&path).with_context(|| format!("잘못된 경로입니다: {}", path.display()))
 }
 
-/// Changes one setting in the file, such as `theme` or `font.size`, and leaves the rest
-/// as the user wrote it. The running windows notice the change by themselves.
-pub fn set(key: &str, value: impl Into<toml_edit::Value>) -> anyhow::Result<()> {
+/// A change to one setting. The path is that of its key, such as `["font", "size"]`.
+#[derive(Clone, Debug)]
+pub struct Edit {
+    pub path: Vec<String>,
+    /// `None` removes the setting, or a whole table.
+    pub value: Option<toml_edit::Value>,
+}
+
+impl Edit {
+    /// `key` is a plain name or `table.name`.
+    pub fn set(key: &str, value: impl Into<toml_edit::Value>) -> Self {
+        Self::at(key.split('.'), Some(value.into()))
+    }
+
+    pub fn at<S: Into<String>>(
+        path: impl IntoIterator<Item = S>,
+        value: Option<toml_edit::Value>,
+    ) -> Self {
+        Self {
+            path: path.into_iter().map(Into::into).collect(),
+            value,
+        }
+    }
+}
+
+/// Changes settings in the file and leaves the rest as the user wrote it. Returns the
+/// new settings; the other windows notice the change by themselves.
+pub fn update(edits: &[Edit]) -> anyhow::Result<Config> {
     let path = config_path()?;
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
         Err(e) if e.kind() == ErrorKind::NotFound => DEFAULT_CONFIG.to_owned(),
         Err(e) => return Err(e).context("설정 파일을 읽지 못했습니다"),
     };
-    let text = with_setting(text.trim_start_matches('\u{feff}'), key, value.into())?;
-    let temp = path.with_extension("toml.tmp");
+    let text = with_edits(text.trim_start_matches('\u{feff}'), edits)?;
+    let config = Config::parse(&text)?;
+    // Each window writes its own file, so that two at once cannot mix their contents.
+    let temp = path.with_extension(format!("toml.{}.tmp", std::process::id()));
     fs::write(&temp, text)?;
-    fs::rename(&temp, &path).context("설정 파일을 저장하지 못했습니다")
+    fs::rename(&temp, &path).context("설정 파일을 저장하지 못했습니다")?;
+    Ok(config)
 }
 
-fn with_setting(text: &str, key: &str, mut value: toml_edit::Value) -> anyhow::Result<String> {
+fn with_edits(text: &str, edits: &[Edit]) -> anyhow::Result<String> {
     let mut file: toml_edit::DocumentMut = text
         .parse()
         .context("설정 파일에 오류가 있어 바꿀 수 없습니다")?;
-    let (table, name) = match key.split_once('.') {
-        Some((table, name)) => (file[table].or_insert(toml_edit::table()), name),
-        None => (file.as_item_mut(), key),
-    };
-    // Keeps a comment behind the old value.
-    if let Some(old) = table.get(name).and_then(toml_edit::Item::as_value) {
-        *value.decor_mut() = old.decor().clone();
+    for edit in edits {
+        apply_edit(file.as_table_mut(), &edit.path, edit.value.clone())?;
     }
-    table[name] = toml_edit::Item::Value(value);
-    let text = file.to_string();
-    Config::parse(&text)?;
-    Ok(text)
+    Ok(file.to_string())
+}
+
+fn apply_edit(
+    table: &mut dyn toml_edit::TableLike,
+    path: &[String],
+    value: Option<toml_edit::Value>,
+) -> anyhow::Result<()> {
+    let (name, rest) = path.split_first().context("빈 설정 이름입니다")?;
+    if rest.is_empty() {
+        let Some(mut value) = value else {
+            table.remove(name);
+            return Ok(());
+        };
+        // Keeps a comment behind the old value.
+        if let Some(old) = table.get(name).and_then(toml_edit::Item::as_value) {
+            *value.decor_mut() = old.decor().clone();
+        }
+        table.insert(name, toml_edit::Item::Value(value));
+        return Ok(());
+    }
+    if !table.contains_key(name) {
+        if value.is_none() {
+            return Ok(());
+        }
+        let mut new = toml_edit::Table::new();
+        // Shows only the inner header, such as `[themes.x]`.
+        new.set_implicit(rest.len() > 1);
+        table.insert(name, toml_edit::Item::Table(new));
+    }
+    let inner = table
+        .get_mut(name)
+        .and_then(toml_edit::Item::as_table_like_mut)
+        .with_context(|| format!("`{name}` 항목이 표가 아니어서 바꿀 수 없습니다"))?;
+    apply_edit(inner, rest, value)
+}
+
+/// `#rrggbb`, as in the config file.
+pub fn hex(color: [u8; 3]) -> String {
+    let [r, g, b] = color;
+    format!("#{r:02x}{g:02x}{b:02x}")
+}
+
+pub fn parse_hex(text: &str) -> Option<[u8; 3]> {
+    HexColor::parse(text).map(|color| color.0)
+}
+
+/// Edits that write every color of a theme under a name.
+pub fn theme_edits(name: &str, theme: &Theme) -> Vec<Edit> {
+    let mut edits: Vec<Edit> = [
+        ("fg", theme.fg),
+        ("bg", theme.bg),
+        ("cursor", theme.cursor),
+        ("selection", theme.selection),
+        ("search", theme.search),
+        ("search_active", theme.search_active),
+    ]
+    .into_iter()
+    .map(|(key, color)| Edit::at(["themes", name, key], Some(hex(color).into())))
+    .collect();
+    let ansi: toml_edit::Array = theme.ansi.iter().map(|c| hex(*c)).collect();
+    edits.push(Edit::at(["themes", name, "ansi"], Some(ansi.into())));
+    edits
+}
+
+/// The theme that ships under this name.
+pub fn builtin_theme(name: &str) -> Option<Theme> {
+    builtin_themes().remove(name)
 }
 
 fn write_default(path: &Path) -> std::io::Result<()> {
@@ -403,6 +561,11 @@ struct RawConfig {
     copy_on_select: Option<bool>,
     capslock_hangul: Option<bool>,
     win_copy_paste: Option<bool>,
+    shift_enter: Option<Spanned<String>>,
+    #[serde(default)]
+    cursor: RawCursor,
+    #[serde(default)]
+    window: RawWindow,
     #[serde(default)]
     font: RawFont,
     #[serde(default)]
@@ -419,6 +582,20 @@ struct RawFont {
     family: Option<Spanned<String>>,
     size: Option<Spanned<f32>>,
     line_height: Option<Spanned<f32>>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawCursor {
+    shape: Option<Spanned<String>>,
+    blink: Option<bool>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawWindow {
+    padding: Option<Spanned<f32>>,
+    opacity: Option<Spanned<f32>>,
 }
 
 #[derive(Deserialize)]
@@ -564,11 +741,6 @@ const BUILTIN_THEMES: &[BuiltinTheme] = &[
         [0xd8dee9, 0x14171f, 0x7cc7ff, 0x2f4560, 0x5c4a1e, 0xb8791a],
         [0x2a2f3a, 0xf0717a, 0x8fd18a, 0xe8c26e, 0x74aef6, 0xc793ea, 0x68cdd0, 0xc5ccd9,
          0x667085, 0xff8f96, 0xa9e5a3, 0xf7d78c, 0x96c4ff, 0xdbb0f7, 0x8ae3e5, 0xf4f6fa]),
-    // iTerm2's dark defaults, except for a lighter blue: the original is hard to read.
-    ("iTerm2 Dark",
-        [0xdcdcdc, 0x15191f, 0xffffff, 0x3d5878, 0x5c5210, 0x86700c],
-        [0x14191e, 0xd95a46, 0x00c200, 0xc7c400, 0x5578f0, 0xc040be, 0x00c5c7, 0xc7c7c7,
-         0x686868, 0xdd7975, 0x58e790, 0xece100, 0xa7abf2, 0xe17ef0, 0x60fdff, 0xffffff]),
     ("Tessel Light",
         [0x2b303b, 0xfafbfc, 0x1769c2, 0xc5dcf5, 0xfbe6a2, 0xf5b83d],
         [0x2b303b, 0xc0303c, 0x2d7d32, 0x8a6100, 0x1f63c0, 0x8a3fb0, 0x0b7580, 0x8a92a0,
@@ -971,8 +1143,8 @@ impl Drop for FolderChanges {
 const DEFAULT_CONFIG: &str = r##"# Tessel 설정 파일
 # 저장하면 바로 적용됩니다. 지운 항목은 기본값으로 돌아갑니다.
 
-# 창 모양과 단축키. "windows" 또는 "iterm2"
-# iterm2 단축키는 Mac의 Command 자리에 있는 Alt를 씁니다. (Alt+T 새 탭, Alt+D 분할)
+# 창 모양과 단축키. "windows" 또는 "mac"
+# mac 단축키는 Mac의 Command 자리에 있는 Alt를 씁니다. (Alt+T 새 탭, Alt+D 분할)
 appearance = "windows"
 shortcuts = "windows"
 
@@ -982,8 +1154,8 @@ shortcuts = "windows"
 close_button = "quit"
 
 # 색상 테마. 기본 제공:
-#   어두운 테마: Tessel Dark, iTerm2 Dark, Catppuccin Mocha, Dracula, Gruvbox Dark,
-#               Nord, One Dark, Solarized Dark, Tokyo Night
+#   어두운 테마: Tessel Dark, Catppuccin Mocha, Dracula, Gruvbox Dark, Nord,
+#               One Dark, Solarized Dark, Tokyo Night
 #   밝은 테마:   Tessel Light, Catppuccin Latte, One Light, Solarized Light
 theme = "Tessel Dark"
 
@@ -1015,10 +1187,25 @@ capslock_hangul = true
 # Tessel 창에서 Win+C, Win+V로도 복사하고 붙여넣습니다. (Mac의 Command 키처럼)
 win_copy_paste = true
 
+# Shift+Enter를 누를 때. "auto", "newline", "enter"
+#   auto: 프로그램이 지원하면 Shift+Enter를 그대로 알리고, 아니면 셸에서는 줄을 바꾸고
+#         전체 화면 프로그램에서는 Enter로 보냅니다.
+#   newline: 언제나 줄바꿈(Alt+Enter)을 보냅니다.  enter: 언제나 Enter와 같습니다.
+shift_enter = "auto"
+
 [font]
 family = "Cascadia Mono"
 size = 11.0        # 포인트 (6 ~ 72)
 line_height = 1.0  # 줄 높이 배율 (0.8 ~ 2.0)
+
+# 커서. 프로그램이 모양을 직접 정하면 그 모양을 따릅니다.
+[cursor]
+shape = "block"    # "block", "beam", "underline"
+blink = false
+
+[window]
+padding = 0        # 글자 둘레의 추가 여백 (0 ~ 40)
+opacity = 1.0      # 배경 불투명도 (0.3 ~ 1.0)
 
 # 단축키: "키 조합" = "동작". "none"으로 두면 기본 단축키를 해제합니다.
 # 조합 키는 ctrl, shift, alt, win이고, 특수 키는 up, down, left, right, home, end,
@@ -1060,7 +1247,7 @@ line_height = 1.0  # 줄 높이 배율 (0.8 ~ 2.0)
 #     font_reset (ctrl+0)                 toggle_fullscreen (f11, alt+enter)
 #     detach_window (ctrl+shift+q)        minimize
 #     close_all_sessions                  quit
-#     open_config
+#     open_config                         open_sftp
 [keys]
 # "ctrl+v" = "none"
 # "ctrl+shift+x" = "close_tab"
@@ -1124,7 +1311,8 @@ mod tests {
 
     #[test]
     fn one_setting_changes_and_the_rest_stays() {
-        let text = with_setting(DEFAULT_CONFIG, "font.size", 14.0.into()).unwrap();
+        let set = |text, key, value| with_edits(text, &[Edit::set(key, value)]);
+        let text = set(DEFAULT_CONFIG, "font.size", toml_edit::Value::from(14.0)).unwrap();
         let changed: Vec<_> = text
             .lines()
             .zip(DEFAULT_CONFIG.lines())
@@ -1133,17 +1321,54 @@ mod tests {
         assert_eq!(changed.len(), 1, "{changed:?}");
         assert!(changed[0].0.contains("14.0") && changed[0].0.contains('#'));
         // A missing setting goes above the first table.
-        let text = with_setting("[font]\nsize = 12\n", "close_button", "background".into());
+        let text = set("[font]\nsize = 12\n", "close_button", "background".into());
         let config = parse(&text.unwrap()).unwrap();
         assert_eq!(config.close_button, CloseButton::Background);
         assert_eq!(config.font.size_pt, 12.0);
-        assert!(with_setting("", "theme", "Nope".into()).is_err());
+        // So does a missing table, wherever the file ends.
+        let text = set(DEFAULT_CONFIG, "window.padding", 8.0.into()).unwrap();
+        assert_eq!(parse(&text).unwrap().padding, 8.0);
+        assert!(set("font = 3", "font.size", 9.0.into()).is_err());
+    }
+
+    #[test]
+    fn themes_and_keys_are_edited_in_place() {
+        let mut theme = builtin_theme("Nord").unwrap();
+        theme.fg = [1, 2, 3];
+        let name = "내 \"테마\". 1";
+        let text = with_edits(DEFAULT_CONFIG, &theme_edits(name, &theme)).unwrap();
+        assert!(parse(&text).unwrap().themes[name] == theme);
+        let removed = with_edits(&text, &[Edit::at(["themes", name], None)]).unwrap();
+        assert!(!parse(&removed).unwrap().themes.contains_key(name));
+
+        let bind = Edit::at(["keys", "ctrl+shift+."], Some("search".into()));
+        let text = with_edits(DEFAULT_CONFIG, &[bind]).unwrap();
+        assert_eq!(parse(&text).unwrap().keys["ctrl+shift+."], "search");
+        let unbind = Edit::at(["keys", "ctrl+shift+."], None);
+        let text = with_edits(&text, &[unbind]).unwrap();
+        assert!(parse(&text).unwrap().keys.is_empty());
     }
 
     #[test]
     fn shipped_settings_are_valid() {
         let config = parse(include_str!("../../../installer/config.toml")).unwrap();
-        assert_eq!(config.appearance, Style::Iterm2);
+        assert_eq!(config.appearance, Style::Mac);
+        assert_eq!(config.warnings, Vec::<String>::new());
+    }
+
+    #[test]
+    fn unknown_names_fall_back_and_keep_the_rest() {
+        let text = "\nappearance = 'old'\nshortcuts = 'mac'\ntheme = 'Gone'\nscrollback = 500";
+        let config = parse(text).unwrap();
+        assert_eq!(config.appearance, Style::Windows);
+        assert_eq!(config.shortcuts, Style::Mac);
+        assert_eq!(config.theme, DEFAULT_THEME);
+        assert_eq!(config.scrollback, 500);
+        let [style, theme] = &config.warnings[..] else {
+            panic!("{:?}", config.warnings);
+        };
+        assert!(style.contains("2번째 줄") && style.contains("old"));
+        assert!(theme.contains("4번째 줄") && theme.contains("Gone"));
     }
 
     #[test]
@@ -1180,7 +1405,7 @@ mod tests {
         for (name, ..) in BUILTIN_THEMES {
             assert!(DEFAULT_CONFIG.contains(name), "{name}");
         }
-        assert!(default_bindings(Style::Iterm2).iter().all(|(chord, _)| {
+        assert!(default_bindings(Style::Mac).iter().all(|(chord, _)| {
             // The global hotkey would swallow the key before the window sees it.
             *chord != parse_chord("ctrl+`").unwrap()
         }));
@@ -1202,8 +1427,10 @@ mod tests {
             ("[font]\nsize = 500", 2, "font.size"),
             ("[font]\nsize = nan", 2, "font.size"),
             ("[font]\nfamily = ' '", 2, "font.family"),
-            ("theme = 'Nope'", 1, "Nope"),
-            ("\nappearance = 'mac'", 2, "iterm2"),
+            ("shift_enter = 'x'", 1, "newline"),
+            ("[cursor]\nshape = 'bar'", 2, "beam"),
+            ("[window]\nopacity = 0.0", 2, "window.opacity"),
+            ("[window]\n\npadding = 99", 3, "window.padding"),
             ("close_button = 'hide'", 1, "background"),
             ("\n\ndefault_profile = 'zsh'", 3, "zsh"),
             ("# 한글 주석\nhotkey = 'ctrl+nokey'", 2, "nokey"),
@@ -1415,12 +1642,12 @@ mod tests {
             assert_eq!(next().unwrap(), theme);
         }
 
-        fs::write(&path, "\ntheme = 'Nope'").unwrap();
+        fs::write(&path, "\nscrollback = 1").unwrap();
         assert!(next().unwrap_err().contains("2번째 줄"));
 
         // Unrelated files and unchanged content are ignored.
         fs::write(dir.path().join("other.txt"), "x").unwrap();
-        fs::write(&path, "\ntheme = 'Nope'").unwrap();
+        fs::write(&path, "\nscrollback = 1").unwrap();
         assert!(quiet());
 
         drop(watcher);

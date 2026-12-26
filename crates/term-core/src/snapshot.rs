@@ -387,9 +387,16 @@ impl Terminal {
         let active = term.grid();
         w.cursor(&primary.saved_cursor);
         w.out.extend_from_slice(b"\x1b7");
+        let [keyboard, alt_keyboard] = term.keyboard_mode_stacks();
+        for flags in keyboard {
+            put!(w, "\x1b[>{}u", flags.bits());
+        }
         if mode.contains(TermMode::ALT_SCREEN) {
             w.cursor(&primary.cursor);
             w.out.extend_from_slice(b"\x1b[?1049h");
+            for flags in alt_keyboard {
+                put!(w, "\x1b[>{}u", flags.bits());
+            }
             w.position('v', &primary.saved_cursor);
             // The screen was filled with the current background.
             w.style(&Cell::default());
@@ -425,13 +432,12 @@ impl Terminal {
         }
         // Origin mode moves the cursor.
         w.position('c', &active.cursor);
-        let style = term.cursor_style();
-        let shape = match style.shape {
-            CursorShape::Underline => 4,
-            CursorShape::Beam => 6,
-            _ => 2,
-        };
-        if shape != 2 || style.blinking {
+        if let Some(style) = term.chosen_cursor_style() {
+            let shape = match style.shape {
+                CursorShape::Underline => 4,
+                CursorShape::Beam => 6,
+                _ => 2,
+            };
             put!(w, "\x1b[{} q", shape - u8::from(style.blinking));
         }
 

@@ -16,6 +16,8 @@ pub struct Gfx {
     queue: wgpu::Queue,
     lost: Arc<AtomicBool>,
     needs_configure: bool,
+    /// The window was asked to let its background shine through, and whether it can.
+    pub transparent: Option<bool>,
     pub text: Renderer,
     egui: egui_wgpu::Renderer,
 }
@@ -33,13 +35,18 @@ pub enum Painted {
 }
 
 impl Gfx {
-    pub fn new(window: Arc<Window>, font: &FontConfig) -> Result<Self> {
-        pollster::block_on(Self::new_async(window, font))
+    /// `transparent` needs a window made with `with_no_redirection_bitmap`.
+    pub fn new(window: Arc<Window>, font: &FontConfig, transparent: bool) -> Result<Self> {
+        pollster::block_on(Self::new_async(window, font, transparent))
     }
 
-    async fn new_async(window: Arc<Window>, font: &FontConfig) -> Result<Self> {
+    async fn new_async(window: Arc<Window>, font: &FontConfig, transparent: bool) -> Result<Self> {
         let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
         desc.backends = wgpu::Backends::DX12 | wgpu::Backends::VULKAN;
+        if transparent {
+            // Only a swapchain for a composition visual can have an alpha channel.
+            desc.backend_options.dx12.presentation_system = wgpu::Dx12SwapchainKind::DxgiFromVisual;
+        }
         let instance = wgpu::Instance::new(desc);
         let surface = instance.create_surface(window.clone())?;
         let adapter = pick_adapter(&instance, &surface, &window).await?;
@@ -61,14 +68,19 @@ impl Gfx {
             .get_default_config(&adapter, size.width.max(1), size.height.max(1))
             .context("the window surface is not supported by the GPU")?;
         // egui blends in gamma space and expects a non-sRGB target.
-        let formats = surface.get_capabilities(&adapter).formats;
-        if let Some(format) = formats.iter().find(|f| {
+        let capabilities = surface.get_capabilities(&adapter);
+        if let Some(format) = capabilities.formats.iter().find(|f| {
             matches!(
                 f,
                 wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm
             )
         }) {
             config.format = *format;
+        }
+        let premultiplied = wgpu::CompositeAlphaMode::PreMultiplied;
+        let transparent = transparent.then(|| capabilities.alpha_modes.contains(&premultiplied));
+        if transparent == Some(true) {
+            config.alpha_mode = premultiplied;
         }
         config.present_mode = wgpu::PresentMode::AutoVsync;
         config.desired_maximum_frame_latency = 1;
@@ -86,6 +98,7 @@ impl Gfx {
             queue,
             lost,
             needs_configure: false,
+            transparent,
             text,
             egui,
         })
@@ -106,7 +119,7 @@ impl Gfx {
 
     pub fn paint(
         &mut self,
-        clear: [u8; 3],
+        (clear, opacity): ([u8; 3], f32),
         panes: &[PaneView<'_>],
         primitives: &[egui::ClippedPrimitive],
         textures: &mut egui::TexturesDelta,
@@ -127,7 +140,7 @@ impl Gfx {
                     .update_texture(&self.device, &self.queue, id, &delta);
             }
         }
-        let status = self.paint_frame(clear, panes, primitives, &screen);
+        let status = self.paint_frame((clear, opacity), panes, primitives, &screen);
         for id in textures.free.drain() {
             self.egui.free_texture(&id);
         }
@@ -140,7 +153,7 @@ impl Gfx {
 
     fn paint_frame(
         &mut self,
-        clear: [u8; 3],
+        (clear, opacity): ([u8; 3], f32),
         panes: &[PaneView<'_>],
         primitives: &[egui::ClippedPrimitive],
         screen: &egui_wgpu::ScreenDescriptor,
@@ -182,7 +195,8 @@ impl Gfx {
             self.egui
                 .update_buffers(&self.device, &self.queue, &mut encoder, primitives, screen);
         let view = frame.texture.create_view(&Default::default());
-        let channel = |v: u8| f64::from(v) / 255.0;
+        let opacity = f64::from(opacity);
+        let channel = |v: u8| f64::from(v) / 255.0 * opacity;
         {
             let mut pass = encoder
                 .begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -195,7 +209,7 @@ impl Gfx {
                                 r: channel(clear[0]),
                                 g: channel(clear[1]),
                                 b: channel(clear[2]),
-                                a: 1.0,
+                                a: opacity,
                             }),
                             store: wgpu::StoreOp::Store,
                         },

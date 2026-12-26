@@ -209,6 +209,7 @@ fn main() {
                 theme,
                 focused,
                 cursor_on,
+                transparent: false,
                 preedit,
             };
             let path = format!("{dir}/{name}-{scale}.png");
@@ -245,6 +246,7 @@ fn main() {
                 theme,
                 focused,
                 cursor_on: true,
+                transparent: false,
                 preedit,
             });
         }

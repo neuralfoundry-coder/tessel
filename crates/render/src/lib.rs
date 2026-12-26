@@ -34,6 +34,12 @@ pub struct FontConfig {
     pub line_height: f32,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FontFamily {
+    pub name: String,
+    pub monospaced: bool,
+}
+
 /// Physical pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Rect {
@@ -50,6 +56,8 @@ pub struct PaneView<'a> {
     pub focused: bool,
     /// Blink phase. Unfocused panes always show a hollow cursor.
     pub cursor_on: bool,
+    /// Leaves out the theme's background, so that what is behind the pane shows.
+    pub transparent: bool,
     /// IME composition text, drawn at the cursor.
     pub preedit: Option<&'a str>,
 }
@@ -160,6 +168,16 @@ impl Renderer {
         self.glyphs.clear();
     }
 
+    /// The installed font families by name.
+    pub fn families(&self) -> Vec<FontFamily> {
+        self.glyphs.fonts.families()
+    }
+
+    /// The font file of a family's regular face, and the face's index in it.
+    pub fn font_file(&self, family: &str) -> Option<(Vec<u8>, u32)> {
+        self.glyphs.fonts.file(family)
+    }
+
     /// Whole physical pixels.
     pub fn cell_size(&self) -> (f32, f32) {
         let m = self.glyphs.fonts.metrics();
@@ -235,8 +253,10 @@ impl Renderer {
             let scissor = [x0, y0, x1 - x0, y1 - y0];
             let start = self.instances.len() as u32;
             let [fx, fy, fw, fh] = scissor.map(|v| v as i32);
-            self.instances
-                .push(Instance::solid(fx, fy, fw, fh, opaque(pane.theme.bg)));
+            if !pane.transparent {
+                self.instances
+                    .push(Instance::solid(fx, fy, fw, fh, opaque(pane.theme.bg)));
+            }
             self.over.clear();
             pane::build(
                 gpu,

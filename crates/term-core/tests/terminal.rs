@@ -988,3 +988,61 @@ fn random_streams() {
         }
     }
 }
+
+#[test]
+fn keyboard_protocol_is_reported_restored_and_cleaned_up() {
+    let mut t = term(20, 4);
+    assert_eq!(
+        t.advance(b"\x1b[?u"),
+        [Event::PtyWrite(b"\x1b[?0u".to_vec())]
+    );
+    // Only the implemented flag is granted.
+    assert_eq!(
+        t.advance(b"\x1b[>31u\x1b[?u"),
+        [Event::PtyWrite(b"\x1b[?1u".to_vec())]
+    );
+    assert!(t.modes().disambiguate_keys);
+    assert_restores(&mut t, 1000);
+
+    // Each screen has its own modes.
+    t.advance(b"\x1b[?1049h");
+    assert!(!t.modes().disambiguate_keys);
+    t.advance(b"\x1b[>1u");
+    let mut copy = assert_restores(&mut t, 1000);
+    assert!(copy.modes().disambiguate_keys);
+    copy.advance(b"\x1b[<u");
+    assert!(!copy.modes().disambiguate_keys);
+    copy.advance(b"\x1b[?1049l");
+    assert!(copy.modes().disambiguate_keys);
+
+    // A program that died leaves them on until the shell takes over.
+    t.advance(b"\x1b[?1049l\x1b]133;D;1\x07");
+    assert!(!t.modes().disambiguate_keys);
+}
+
+#[test]
+fn keyboard_mode_stack_is_bounded() {
+    let mut t = term(20, 4);
+    t.advance(&b"\x1b[>1u".repeat(20_000));
+    assert!(t.modes().disambiguate_keys);
+    t.advance(b"\x1b[<65535u");
+    assert!(!t.modes().disambiguate_keys);
+}
+
+#[test]
+fn a_program_overrides_the_default_cursor() {
+    let mut t = term(20, 4);
+    t.set_default_cursor(CursorShape::Beam, true);
+    let cursor = |t: &Terminal| t.frame().cursor.map(|c| (c.shape, c.blinking));
+    assert_eq!(cursor(&t), Some((CursorShape::Beam, true)));
+    t.advance(b"\x1b[2 q");
+    assert_eq!(cursor(&t), Some((CursorShape::Block, false)));
+
+    // Its choice survives a snapshot even where it equals the built-in default.
+    let mut copy = term(20, 4);
+    copy.set_default_cursor(CursorShape::Beam, true);
+    copy.advance(&t.snapshot());
+    assert_eq!(cursor(&copy), Some((CursorShape::Block, false)));
+    t.advance(b"\x1b[0 q");
+    assert_eq!(cursor(&t), Some((CursorShape::Beam, true)));
+}

@@ -4,16 +4,17 @@ use egui::{Align2, Color32, CornerRadius, FontId, Key, Modifiers, Pos2, Sense, S
 use protocol::SessionId;
 use render::{Rect, Theme};
 use term_core::{Block, BlockStatus, Frame};
-use tessel_app::config::{Config, Style};
+use tessel_app::config::{Config, Edit, Style};
 use tessel_app::keymap::Action;
+pub use tessel_app::look::{apply_theme, install_fonts};
+use tessel_app::look::{blend, rgb};
 use tessel_app::palette::{self, PaletteCommand, PaletteItem};
 
 /// Tab bar height in egui points.
 pub const TAB_BAR: f32 = 34.0;
-/// Title bar and tab bar heights in the iTerm2 style.
-pub const TITLE_BAR: f32 = 28.0;
-pub const ITERM_TABS: f32 = 26.0;
-/// Title line of each pane in a split iTerm2-style tab.
+/// Height of the bar with the window buttons and the tabs in the Mac style.
+pub const MAC_BAR: f32 = 36.0;
+/// Title line of each pane in a split Mac-style tab.
 pub const PANE_TITLE: f32 = 20.0;
 /// Space left of the grid for block marks, in points.
 pub const GUTTER: f32 = 10.0;
@@ -30,8 +31,12 @@ pub enum Command {
     SearchStep(bool),
     CloseOverlay,
     Confirmed,
-    /// A setting and its new value.
-    Set(&'static str, toml_edit::Value),
+    /// Shows settings without saving them, while a control is still being moved.
+    Preview(Box<Config>),
+    /// Writes settings to the file and applies them.
+    Set(Vec<Edit>),
+    /// Makes a font available to egui, to show a sample of it.
+    LoadFont(String),
     SaveVars(Vec<(String, String)>),
     ClosePane(SessionId),
     Block(SessionId, u64, BlockAction),
@@ -78,6 +83,8 @@ pub struct TabView {
     pub id: SessionId,
     pub title: String,
     pub badge: Option<BlockStatus>,
+    /// The key that selects the tab.
+    pub shortcut: Option<String>,
 }
 
 /// A finished block's summary, drawn at the right end of its first row.
@@ -104,8 +111,8 @@ pub struct View<'a> {
     pub theme: &'a Theme,
     pub config: &'a Config,
     pub style: Style,
-    /// Text of the title bar, if this window draws its own.
-    pub title: Option<String>,
+    /// The window has no system frame and draws its own buttons.
+    pub own_frame: bool,
     pub window_focused: bool,
     /// The mouse was used last, so controls may appear under it.
     pub hover: bool,
@@ -117,6 +124,8 @@ pub struct View<'a> {
     pub cell: (f32, f32),
     pub toasts: Vec<String>,
     pub connecting: bool,
+    /// Whether the background can be transparent; `None` if that has not been tried.
+    pub transparency: Option<bool>,
 }
 
 /// Screen area, in points, that the overlay covers and the panes must not react to.
@@ -128,65 +137,11 @@ pub struct Output {
     pub controls: Vec<egui::Rect>,
 }
 
-fn rgb(c: [u8; 3]) -> Color32 {
-    Color32::from_rgb(c[0], c[1], c[2])
-}
-
-fn blend(a: [u8; 3], b: [u8; 3], t: f32) -> Color32 {
-    let mix = |i: usize| (f32::from(a[i]) + (f32::from(b[i]) - f32::from(a[i])) * t) as u8;
-    Color32::from_rgb(mix(0), mix(1), mix(2))
-}
-
-pub fn is_dark(theme: &Theme) -> bool {
-    let [r, g, b] = theme.bg.map(f32::from);
-    0.299 * r + 0.587 * g + 0.114 * b < 128.0
-}
-
-pub fn apply_theme(ctx: &egui::Context, theme: &Theme) {
-    let mut visuals = if is_dark(theme) {
-        egui::Visuals::dark()
-    } else {
-        egui::Visuals::light()
-    };
-    let panel = blend(theme.bg, theme.fg, 0.08);
-    visuals.panel_fill = panel;
-    visuals.window_fill = panel;
-    visuals.window_stroke = Stroke::new(1.0, blend(theme.bg, theme.fg, 0.25));
-    visuals.extreme_bg_color = rgb(theme.bg);
-    visuals.override_text_color = Some(rgb(theme.fg));
-    visuals.selection.bg_fill = rgb(theme.selection);
-    ctx.set_theme(if is_dark(theme) {
-        egui::Theme::Dark
-    } else {
-        egui::Theme::Light
-    });
-    ctx.set_visuals(visuals);
-}
-
-/// egui ships no Hangul glyphs, so use the Windows UI fonts.
-pub fn install_fonts(ctx: &egui::Context) {
-    let mut fonts = egui::FontDefinitions::default();
-    let dir = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
-    for (index, file) in ["segoeui.ttf", "malgun.ttf", "seguisym.ttf"]
-        .iter()
-        .enumerate()
-    {
-        if let Ok(data) = std::fs::read(format!("{dir}\\Fonts\\{file}")) {
-            let data = std::sync::Arc::new(egui::FontData::from_owned(data));
-            fonts.font_data.insert((*file).to_owned(), data);
-            for family in fonts.families.values_mut() {
-                family.insert(index.min(family.len()), (*file).to_owned());
-            }
-        }
-    }
-    ctx.set_fonts(fonts);
-}
-
 pub fn show(ui: &mut egui::Ui, view: &View<'_>, overlay: &mut Overlay) -> Output {
     let mut out = Output::default();
     match view.style {
         Style::Windows => tab_bar(ui, view, &mut out),
-        Style::Iterm2 => iterm_bars(ui, view, &mut out),
+        Style::Mac => mac_bar(ui, view, &mut out),
     }
     if view.connecting {
         ui.painter().text(
@@ -206,7 +161,9 @@ pub fn show(ui: &mut egui::Ui, view: &View<'_>, overlay: &mut Overlay) -> Output
         Overlay::Palette { .. } => show_palette(&ctx, view, overlay, &mut out),
         Overlay::Search { .. } => show_search(&ctx, view.top, overlay, &mut out),
         Overlay::Confirm(confirm) => show_confirm(&ctx, confirm, &mut out),
-        Overlay::Settings(settings) => settings.show(&ctx, view.config, &mut out),
+        Overlay::Settings(settings) => {
+            settings.show(&ctx, view.config, view.transparency, &mut out)
+        }
     }
     show_toasts(&ctx, view);
     out
@@ -340,75 +297,67 @@ fn centered_text(painter: &egui::Painter, rect: egui::Rect, text: &str, size: f3
         .galley(Pos2::new(x, y), galley, color);
 }
 
-/// The iTerm2 window top: a macOS title bar and the tab bar.
-fn iterm_bars(ui: &mut egui::Ui, view: &View<'_>, out: &mut Output) {
+/// The Mac window top: window buttons, tabs, and room to drag the window, in one bar.
+fn mac_bar(ui: &mut egui::Ui, view: &View<'_>, out: &mut Output) {
     let theme = view.theme;
-    let width = ui.ctx().content_rect().width();
     let shade = |t: f32| blend(theme.bg, theme.fg, t);
-    let mut y = 0.0;
-    if let Some(title) = &view.title {
-        let bar = egui::Rect::from_min_size(Pos2::ZERO, vec2(width, TITLE_BAR));
-        y = TITLE_BAR;
+    let width = ui.ctx().content_rect().width();
+    let bar = egui::Rect::from_min_size(Pos2::ZERO, vec2(width, MAC_BAR));
+    ui.painter().rect_filled(bar, 0.0, shade(0.13));
+    ui.painter().hline(
+        bar.x_range(),
+        bar.bottom() - 0.5,
+        Stroke::new(1.0, shade(0.04)),
+    );
+    // Room for the new-tab button, and to hold the window by however many tabs there are.
+    let (mut left, mut right) = (6.0, 34.0);
+    if view.own_frame {
         let handle = ui.interact(bar, ui.scope_id().with("title"), Sense::click_and_drag());
-        ui.painter().rect_filled(bar, 0.0, shade(0.15));
-        ui.painter().hline(
-            bar.x_range(),
-            bar.bottom() - 0.5,
-            Stroke::new(1.0, shade(0.04)),
-        );
-        let color = shade(if view.window_focused { 0.85 } else { 0.45 });
-        centered_text(
-            ui.painter(),
-            bar.shrink2(vec2(76.0, 0.0)),
-            title,
-            13.0,
-            color,
-        );
-        traffic_lights(ui, view, out);
-        plus_button(ui, view, bar, out);
         if handle.double_clicked() {
             out.commands.push(Command::Maximize);
         } else if handle.drag_started_by(egui::PointerButton::Primary) {
             out.commands.push(Command::DragWindow);
         }
+        traffic_lights(ui, view, out);
+        (left, right) = (76.0, 34.0 + 48.0);
     }
     if view.tabs.is_empty() {
+        let color = shade(if view.window_focused { 0.85 } else { 0.45 });
+        centered_text(ui.painter(), bar, "Tessel", 13.0, color);
         return;
     }
-    let bar = egui::Rect::from_min_size(Pos2::new(0.0, y), vec2(width, ITERM_TABS));
-    ui.painter().rect_filled(bar, 0.0, shade(0.09));
-    // Without a title bar the new-tab button needs room here.
-    let room = if view.title.is_none() { 30.0 } else { 0.0 };
-    if view.title.is_none() {
-        plus_button(ui, view, bar, out);
-    }
-    let tab_width = (width - room) / view.tabs.len() as f32;
+    let count = view.tabs.len() as f32;
+    let tab_width = ((width - left - right) / count).clamp(1.0, 220.0);
+    let strip = egui::Rect::from_min_size(
+        Pos2::new(left, 0.0),
+        vec2(tab_width * count, bar.height() - 1.0),
+    );
     for (index, tab) in view.tabs.iter().enumerate() {
         let rect = egui::Rect::from_min_size(
-            Pos2::new(index as f32 * tab_width, y),
-            vec2(tab_width, ITERM_TABS),
+            Pos2::new(strip.left() + index as f32 * tab_width, strip.top()),
+            vec2(tab_width, strip.height()),
         );
         let id = ui.scope_id().with(("tab", tab.id));
         let response = ui.interact(rect, id, Sense::click_and_drag());
-        drag_tab(ui, view, &response, bar, index, tab_width, out);
+        drag_tab(ui, view, &response, strip, index, tab_width, out);
         let close = egui::Rect::from_center_size(
-            Pos2::new(rect.left() + 14.0, rect.center().y),
+            Pos2::new(rect.left() + 15.0, rect.center().y + 1.0),
             vec2(16.0, 16.0),
         );
         let close_response = ui.interact(close, id.with("close"), Sense::click());
         let active = index == view.active;
         let hovered = response.hovered() || close_response.hovered();
         let painter = ui.painter().with_clip_rect(rect);
-        if active || hovered {
-            painter.rect_filled(rect, 0.0, shade(if active { 0.24 } else { 0.14 }));
-        }
-        painter.vline(
-            rect.right() - 0.5,
-            rect.y_range(),
-            Stroke::new(1.0, shade(0.02)),
+        let body = egui::Rect::from_min_max(
+            rect.min + vec2(2.0, 5.0),
+            Pos2::new(rect.right() - 2.0, rect.bottom() - 4.0),
         );
-        let color = shade(if active { 0.95 } else { 0.55 });
-        if hovered {
+        if active || hovered {
+            painter.rect_filled(body, 6.0, shade(if active { 0.27 } else { 0.19 }));
+        }
+        let focus = if view.window_focused { 0.95 } else { 0.7 };
+        let color = shade(if active { focus } else { 0.55 });
+        if hovered && tab_width > 40.0 {
             if close_response.hovered() {
                 painter.rect_filled(close, 3.0, shade(0.4));
             }
@@ -416,28 +365,37 @@ fn iterm_bars(ui: &mut egui::Ui, view: &View<'_>, out: &mut Output) {
         } else if let Some(status) = tab.badge {
             painter.circle_filled(close.center(), 3.0, status_color(theme, status));
         }
-        centered_text(
-            &painter,
-            rect.shrink2(vec2(28.0, 0.0)),
-            &tab.title,
-            12.0,
-            color,
+        // The number keeps clear of a title of middling length.
+        let shortcut = tab.shortcut.as_deref().filter(|_| tab_width > 170.0);
+        let margin = |space: f32| space.min(tab_width / 4.0);
+        let right = margin(if shortcut.is_some() { 46.0 } else { 10.0 });
+        let room = egui::Rect::from_min_max(
+            body.min + vec2(margin(24.0), 0.0),
+            body.max - vec2(right, 0.0),
         );
-        if index < 8 && tab_width > 90.0 {
+        centered_text(&painter, room, &tab.title, 12.5, color);
+        if let Some(shortcut) = shortcut {
             painter.text(
-                Pos2::new(rect.right() - 8.0, rect.center().y),
+                Pos2::new(body.right() - 8.0, body.center().y),
                 Align2::RIGHT_CENTER,
-                format!("⌥{}", index + 1),
-                FontId::proportional(11.0),
-                shade(0.5),
+                shortcut,
+                FontId::proportional(10.5),
+                shade(0.48),
             );
         }
-        if close_response.clicked() || response.middle_clicked() {
+        if (close_response.clicked() && tab_width > 40.0) || response.middle_clicked() {
             out.commands.push(Command::CloseTab(index));
-        } else if response.clicked() {
+        } else if response.clicked() || close_response.clicked() {
             out.commands.push(Command::SelectTab(index));
         }
+        response.on_hover_text(&tab.title);
     }
+    plus_button(
+        ui,
+        view,
+        Pos2::new(strip.right() + 17.0, bar.center().y),
+        out,
+    );
 }
 
 /// Dragging a tab moves it along the bar, or away from it.
@@ -487,12 +445,9 @@ fn drag_tab(
     }
 }
 
-fn plus_button(ui: &egui::Ui, view: &View<'_>, bar: egui::Rect, out: &mut Output) {
+fn plus_button(ui: &egui::Ui, view: &View<'_>, center: Pos2, out: &mut Output) {
     let shade = |t: f32| blend(view.theme.bg, view.theme.fg, t);
-    let rect = egui::Rect::from_center_size(
-        Pos2::new(bar.right() - 16.0, bar.center().y),
-        vec2(22.0, 20.0),
-    );
+    let rect = egui::Rect::from_center_size(center, vec2(22.0, 20.0));
     let response = ui.interact(rect, ui.scope_id().with("plus"), Sense::click());
     if response.hovered() {
         ui.painter().rect_filled(rect, 4.0, shade(0.3));
@@ -513,7 +468,7 @@ fn traffic_lights(ui: &egui::Ui, view: &View<'_>, out: &mut Output) {
         ([0xfe, 0xbc, 0x2e], "minimize"),
         ([0x28, 0xc8, 0x40], "zoom"),
     ];
-    let center = |i: usize| Pos2::new(20.0 + 20.0 * i as f32, TITLE_BAR / 2.0);
+    let center = |i: usize| Pos2::new(20.0 + 20.0 * i as f32, MAC_BAR / 2.0);
     let group =
         egui::Rect::from_min_max(center(0) - vec2(10.0, 10.0), center(2) + vec2(10.0, 10.0));
     // As on macOS, the symbols of all three appear together.
@@ -723,7 +678,7 @@ fn block_controls(
 }
 
 /// Dims unfocused panes, separates them with a line, and titles each one.
-fn iterm_split(
+fn mac_split(
     ui: &egui::Ui,
     view: &View<'_>,
     pane: &PaneChrome<'_>,
@@ -794,8 +749,8 @@ fn decorate_pane(ui: &egui::Ui, view: &View<'_>, pane: &PaneChrome<'_>, out: &mu
                 Pos2::new(rect.left() + 3.0, y + 2.0),
                 vec2(3.0, (cell_h - 4.0).max(2.0)),
             );
-            if view.style == Style::Iterm2 {
-                // iTerm2 marks prompts with a blue triangle, red after a failure.
+            if view.style == Style::Mac {
+                // A blue triangle marks a prompt, red after a failure.
                 let color = match mark.status {
                     BlockStatus::Finished(Some(0)) => Color32::from_rgb(0x4c, 0x9a, 0xff),
                     other => status_color(theme, other),
@@ -874,8 +829,8 @@ fn decorate_pane(ui: &egui::Ui, view: &View<'_>, pane: &PaneChrome<'_>, out: &mu
         );
     }
 
-    if view.panes.len() > 1 && view.style == Style::Iterm2 {
-        iterm_split(ui, view, pane, rect, out);
+    if view.panes.len() > 1 && view.style == Style::Mac {
+        mac_split(ui, view, pane, rect, out);
     } else if view.panes.len() > 1 {
         let color = if pane.focused {
             rgb(theme.ansi[4])

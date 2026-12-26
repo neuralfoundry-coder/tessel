@@ -70,7 +70,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
 
     /// Remove lines from the visible area.
     ///
-    /// The behavior in Terminal.app and iTerm.app is to keep the cursor at the
+    /// Other terminals, such as Terminal.app, keep the cursor at the
     /// bottom of the screen. This is achieved by pushing history "out the top"
     /// of the terminal window.
     ///

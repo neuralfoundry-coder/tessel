@@ -3,23 +3,33 @@
 #
 #   ui-drive.ps1 start -Exe <tessel.exe> -State <dir>
 #   ui-drive.ps1 type  -Text "dir" -Enter
-#   ui-drive.ps1 key   -Vk 0x70        (bind F-keys to actions in the test config)
-#   ui-drive.ps1 click -X 400 -Y 60    (client pixels)
+#   ui-drive.ps1 key   -Vk 0x0D -Mods shift,ctrl   (-Count 3 repeats it)
+#   ui-drive.ps1 drag  -X 400 -Y 60 -ToX 500 -ToY 60
+#   ui-drive.ps1 click -X 400 -Y 60    (client pixels; egui parts ignore it while the real
+#                                       pointer is elsewhere, use Tab and Space for those)
 #   ui-drive.ps1 size  -Width 1000 -Height 600
 #   ui-drive.ps1 shot  -Out <file.png>
 #   ui-drive.ps1 stop
 param(
-    [Parameter(Mandatory)][ValidateSet('start', 'type', 'key', 'click', 'size', 'shot', 'stop', 'info')][string]$Command,
+    [Parameter(Mandatory)][ValidateSet('start', 'type', 'key', 'click', 'drag', 'wheel', 'size', 'shot', 'stop', 'info')][string]$Command,
     [string]$Exe,
     [string]$State = "$env:TEMP\tessel-ui",
     [string]$Text = '',
     [switch]$Enter,
     [int]$Vk,
+    [int]$Count = 1,
+    [string]$Mods = '',
     [int]$X,
     [int]$Y,
+    [int]$ToX,
+    [int]$ToY,
+    [int]$Delta = -120,
     [int]$Width = 1100,
     [int]$Height = 700,
-    [string]$Out
+    [string]$Out,
+    # For the windows of other programs, such as tessel-sftp.exe.
+    [string]$Title = 'Tessel',
+    [int]$Id
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
@@ -41,12 +51,32 @@ public static class UiDrive {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern short VkKeyScanW(char c);
     [DllImport("user32.dll")] public static extern uint MapVirtualKeyW(uint c, uint t);
     [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr a, int x, int y, int w, int t, uint f);
-    public static IntPtr Find(uint pid) {
+    [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint a, uint b, bool on);
+    [DllImport("user32.dll")] public static extern bool SetKeyboardState(byte[] s);
+    [DllImport("user32.dll")] public static extern bool GetKeyboardState(byte[] s);
+    [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref POINT p);
+    [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
+    // Holds modifiers in the key state of the window's thread only.
+    public static void KeyWith(IntPtr h, uint vk, byte[] mods) {
+        uint pid, target = GetWindowThreadProcessId(h, out pid), self = GetCurrentThreadId();
+        if (!AttachThreadInput(self, target, true)) throw new Exception("AttachThreadInput");
+        try {
+            var old = new byte[256]; GetKeyboardState(old);
+            var held = (byte[])old.Clone();
+            foreach (var m in mods) held[m] = 0x80;
+            SetKeyboardState(held);
+            Key(h, vk);
+            System.Threading.Thread.Sleep(60);
+            SetKeyboardState(old);
+        } finally { AttachThreadInput(self, target, false); }
+    }
+    public static IntPtr Find(uint pid, string title) {
         IntPtr found = IntPtr.Zero;
         EnumWindows((h, l) => {
             uint p; GetWindowThreadProcessId(h, out p);
             var s = new StringBuilder(64); GetWindowTextW(h, s, 64);
-            if (p == pid && s.ToString() == "Tessel") { found = h; return false; }
+            if (p == pid && s.ToString() == title) { found = h; return false; }
             return true;
         }, IntPtr.Zero);
         return found;
@@ -78,12 +108,12 @@ if ($Command -eq 'start') {
     return
 }
 
-$id = [uint32](Get-Content $pidFile)
+$id = [uint32]$(if ($Id) { $Id } else { Get-Content $pidFile })
 if ($Command -eq 'stop') {
     Stop-Process -Id $id -ErrorAction SilentlyContinue
     return
 }
-$window = [UiDrive]::Find($id)
+$window = [UiDrive]::Find($id, $Title)
 if ($window -eq [IntPtr]::Zero) { throw "no Tessel window for process $id" }
 $rect = New-Object UiDrive+RECT
 switch ($Command) {
@@ -96,10 +126,39 @@ switch ($Command) {
         }
         if ($Enter) { [UiDrive]::Key($window, 0x0D) }
     }
-    'key' { [UiDrive]::Key($window, [uint32]$Vk) }
+    'key' {
+        # Both the general and the left-hand code of each modifier.
+        $codes = @{ shift = 0x10, 0xA0; ctrl = 0x11, 0xA2; alt = 0x12, 0xA4 }
+        $held = [byte[]]@($Mods.Split(',', [StringSplitOptions]::RemoveEmptyEntries) | ForEach-Object { $codes[$_] })
+        for ($i = 0; $i -lt $Count; $i++) {
+            if ($held.Count) { [UiDrive]::KeyWith($window, [uint32]$Vk, $held) }
+            else { [UiDrive]::Key($window, [uint32]$Vk) }
+        }
+    }
+    'drag' {
+        $points = @(, @(0x200, $X, $Y, 0)) + , @(0x201, $X, $Y, 1)
+        foreach ($i in 1..8) {
+            $points += , @(0x200, [int]($X + ($ToX - $X) * $i / 8), [int]($Y + ($ToY - $Y) * $i / 8), 1)
+        }
+        $points += , @(0x202, $ToX, $ToY, 0)
+        foreach ($p in $points) {
+            [void][UiDrive]::PostMessageW($window, 0x200, [IntPtr][int]($p[0] -ne 0x201 -and $p[3]), [IntPtr]($p[1] -bor ($p[2] -shl 16)))
+            [void][UiDrive]::PostMessageW($window, $p[0], [IntPtr][int]$p[3], [IntPtr]($p[1] -bor ($p[2] -shl 16)))
+            Start-Sleep -Milliseconds 60
+        }
+    }
+    'wheel' {
+        [void][UiDrive]::PostMessageW($window, 0x200, [IntPtr]::Zero, [IntPtr]($X -bor ($Y -shl 16)))
+        $at = New-Object UiDrive+POINT
+        $at.X = $X; $at.Y = $Y
+        [void][UiDrive]::ClientToScreen($window, [ref]$at)
+        [void][UiDrive]::PostMessageW($window, 0x20A, [IntPtr]($Delta -shl 16), [IntPtr]($at.X -bor ($at.Y -shl 16)))
+    }
     'click' {
         $at = [IntPtr]($X -bor ($Y -shl 16))
-        foreach ($m in 0x200, 0x201, 0x202) {
+        foreach ($m in 0x201, 0x202) {
+            # The real pointer is elsewhere, so the window soon hears that this one has left.
+            [void][UiDrive]::PostMessageW($window, 0x200, [IntPtr][int]($m -eq 0x202), $at)
             [void][UiDrive]::PostMessageW($window, $m, [IntPtr][int]($m -eq 0x201), $at)
             Start-Sleep -Milliseconds 60
         }

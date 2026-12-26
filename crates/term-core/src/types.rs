@@ -133,6 +133,8 @@ pub struct Modes {
     pub mouse_drag: bool,
     pub mouse_motion: bool,
     pub mouse_sgr: bool,
+    /// Kitty keyboard protocol: keys that are ambiguous in xterm arrive as `CSI u`.
+    pub disambiguate_keys: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

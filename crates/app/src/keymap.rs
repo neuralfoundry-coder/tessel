@@ -73,6 +73,8 @@ pub enum Action {
     Quit,
     Settings,
     OpenConfig,
+    /// Starts the separate file transfer program.
+    OpenSftp,
 }
 
 /// Number of `SelectTab` and `NewTabWithProfile` variants listed in `Action::all`.
@@ -186,6 +188,7 @@ const SIMPLE_ACTIONS: &[(Action, &str, &str)] = &[
     (Action::Quit, "quit", "창과 세션 모두 종료"),
     (Action::Settings, "settings", "설정"),
     (Action::OpenConfig, "open_config", "설정 파일 열기"),
+    (Action::OpenSftp, "open_sftp", "SFTP 파일 전송 열기"),
 ];
 
 impl Action {
@@ -294,6 +297,96 @@ fn is_function_key(key: NamedKey) -> bool {
     NAMED_KEYS
         .iter()
         .any(|(name, _, k)| *k == key && name.starts_with('f'))
+}
+
+impl Chord {
+    /// The chord of a key press, or `None` for a modifier alone and for keys that cannot be
+    /// bound. Follows the same rules as [`Keymap::lookup_input`].
+    pub fn from_input(event: &KeyInput, mods: ModifiersState) -> Option<Self> {
+        let key = match &event.logical {
+            Key::Named(key) => {
+                NAMED_KEYS.iter().find(|(_, _, k)| k == key)?;
+                ChordKey::Named(*key)
+            }
+            Key::Character(text) if text.is_ascii() && text.chars().count() == 1 => {
+                let c = text.chars().next()?.to_ascii_lowercase();
+                match input::us_unshift(c) {
+                    Some(base) if mods.shift_key() => ChordKey::Char(base),
+                    // `+` on the numpad.
+                    _ if c == '+' => ChordKey::Char('='),
+                    _ => ChordKey::Char(c),
+                }
+            }
+            _ => ChordKey::Char(input::us_base_char(event.physical)?),
+        };
+        Some(Self { mods, key })
+    }
+
+    /// The spelling for the config file; [`parse_chord`] reads it back.
+    pub fn spec(&self) -> String {
+        let mut out = String::new();
+        for (held, name) in [
+            (self.mods.control_key(), "ctrl+"),
+            (self.mods.alt_key(), "alt+"),
+            (self.mods.shift_key(), "shift+"),
+            (self.mods.super_key(), "win+"),
+        ] {
+            if held {
+                out.push_str(name);
+            }
+        }
+        match self.key {
+            ChordKey::Char('-') => out.push_str("minus"),
+            ChordKey::Char(',') => out.push_str("comma"),
+            ChordKey::Char('.') => out.push_str("period"),
+            ChordKey::Char(c) => out.push(c),
+            ChordKey::Named(key) => {
+                let entry = NAMED_KEYS.iter().find(|(_, _, k)| *k == key);
+                out.push_str(entry.map_or("", |(name, ..)| name));
+            }
+        }
+        out
+    }
+}
+
+/// A change to the `[keys]` table: a chord as spelled there and its new value, or `None` to
+/// remove the entry.
+pub type KeyEdit = (String, Option<String>);
+
+/// Binds a chord to an action, or frees it. Entries that spell the same chord differently go.
+pub fn bind(
+    style: Style,
+    overrides: &BTreeMap<String, String>,
+    chord: Chord,
+    action: Option<Action>,
+) -> Vec<KeyEdit> {
+    let mut edits: Vec<KeyEdit> = overrides
+        .keys()
+        .filter(|spec| parse_chord(spec) == Ok(chord))
+        .map(|spec| (spec.clone(), None))
+        .collect();
+    let bindings = default_bindings(style);
+    let default = bindings.iter().find(|(c, _)| *c == chord).map(|(_, a)| *a);
+    if default != action {
+        let value = action.map_or_else(|| "none".to_owned(), Action::id);
+        let spec = chord.spec();
+        edits.retain(|(old, _)| *old != spec);
+        edits.push((spec, Some(value)));
+    }
+    edits
+}
+
+/// Gives an action its default chords back, and takes away all others.
+pub fn reset(style: Style, overrides: &BTreeMap<String, String>, action: Action) -> Vec<KeyEdit> {
+    let defaults = default_bindings(style);
+    overrides
+        .iter()
+        .filter(|(spec, id)| {
+            let own = |chord| defaults.contains(&(chord, action));
+            id.trim() == action.id() || parse_chord(spec).is_ok_and(own)
+        })
+        .map(|(spec, _)| (spec.clone(), None))
+        .collect()
 }
 
 impl fmt::Display for Chord {
@@ -457,9 +550,9 @@ const DEFAULTS: &[(&str, Action)] = &[
     ("ctrl+comma", Action::Settings),
 ];
 
-/// The iTerm2 shortcuts with Alt for Command, the key in the same place, and Ctrl+Alt
+/// The Mac shortcuts with Alt for Command, the key in the same place, and Ctrl+Alt
 /// for Command+Option. They come before [`DEFAULTS`], which stay where they do not clash.
-const ITERM2: &[(&str, Action)] = &[
+const MAC: &[(&str, Action)] = &[
     ("alt+n", Action::NewWindow),
     ("alt+t", Action::NewTab),
     ("alt+o", Action::ProfileMenu),
@@ -518,7 +611,7 @@ pub fn default_bindings(style: Style) -> Vec<(Chord, Action)> {
     let parse = |spec: &str| parse_chord(spec).expect("default chords are valid");
     let mut out: Vec<(Chord, Action)> = match style {
         Style::Windows => Vec::new(),
-        Style::Iterm2 => ITERM2
+        Style::Mac => MAC
             .iter()
             .map(|(spec, action)| (parse(spec), *action))
             .chain((1..=MAX_TAB).map(|n| (parse(&format!("alt+{n}")), Action::SelectTab(n))))
@@ -664,6 +757,16 @@ impl Keymap {
         self.map.get(&Chord { mods, key }).copied()
     }
 
+    /// Every chord of an action, in display order.
+    pub fn chords(&self, action: Action) -> impl Iterator<Item = Chord> + '_ {
+        let own = move |(_, a): &&(Chord, Action)| *a == action;
+        self.order.iter().filter(own).map(|(chord, _)| *chord)
+    }
+
+    pub fn action(&self, chord: Chord) -> Option<Action> {
+        self.map.get(&chord).copied()
+    }
+
     /// The chord to show next to an action, such as `Ctrl+Shift+T`.
     pub fn shortcut(&self, action: Action) -> Option<String> {
         let (chord, _) = self.order.iter().find(|(_, a)| *a == action)?;
@@ -718,18 +821,80 @@ mod tests {
             default_bindings(Style::Windows).len(),
             windows_bindings().len()
         );
-        let own: HashSet<_> = ITERM2
-            .iter()
-            .map(|(c, _)| parse_chord(c).unwrap())
-            .collect();
-        assert_eq!(own.len(), ITERM2.len());
-        let bindings = default_bindings(Style::Iterm2);
+        let own: HashSet<_> = MAC.iter().map(|(c, _)| parse_chord(c).unwrap()).collect();
+        assert_eq!(own.len(), MAC.len());
+        let bindings = default_bindings(Style::Mac);
         let chords: HashSet<_> = bindings.iter().map(|(c, _)| *c).collect();
         assert_eq!(chords.len(), bindings.len());
         // `entry` panics for an action missing from the table.
         for (_, action) in bindings {
             assert!(!action.id().is_empty());
         }
+    }
+
+    #[test]
+    fn chords_are_spelled_as_they_are_read() {
+        for style in [Style::Windows, Style::Mac] {
+            for (chord, _) in default_bindings(style) {
+                assert_eq!(parse_chord(&chord.spec()), Ok(chord), "{chord}");
+            }
+        }
+        let press = |key: &str, code, mods| {
+            Chord::from_input(&KeyInput::press(ch(key), code), mods).unwrap()
+        };
+        for (chord, spec) in [
+            (press("T", KeyCode::KeyT, CTRL | SHIFT), "ctrl+shift+t"),
+            (press("ㅅ", KeyCode::KeyT, ALT), "alt+t"),
+            (press("+", KeyCode::Equal, CTRL | SHIFT), "ctrl+plus"),
+            (
+                press("}", KeyCode::BracketRight, ALT | SHIFT),
+                "alt+shift+]",
+            ),
+        ] {
+            assert_eq!(chord.key, parse_chord(spec).unwrap().key, "{spec}");
+        }
+        let shift = KeyInput::press(Key::Named(NamedKey::Shift), KeyCode::ShiftLeft);
+        assert_eq!(Chord::from_input(&shift, SHIFT), None);
+    }
+
+    #[test]
+    fn bindings_are_edited() {
+        let style = Style::Windows;
+        let apply = |keys: &mut BTreeMap<String, String>, edits: Vec<KeyEdit>| {
+            for (spec, value) in edits {
+                match value {
+                    Some(value) => _ = keys.insert(spec, value),
+                    None => _ = keys.remove(&spec),
+                }
+            }
+            let (keymap, problems) = Keymap::new(style, keys);
+            assert_eq!(problems, Vec::<String>::new());
+            keymap
+        };
+        let chord = |spec| parse_chord(spec).unwrap();
+        let mut keys = overrides(&[("Shift+Ctrl+F", "new_tab")]);
+
+        // Takes over the chord, however the old entry was spelled.
+        let edits = bind(style, &keys, chord("ctrl+shift+f"), Some(Action::OpenSftp));
+        let keymap = apply(&mut keys, edits);
+        assert_eq!(keymap.action(chord("ctrl+shift+f")), Some(Action::OpenSftp));
+        assert_eq!(keys.len(), 1);
+
+        // Back to the default needs no entry; freeing a default one does.
+        let edits = bind(style, &keys, chord("ctrl+shift+f"), Some(Action::Search));
+        apply(&mut keys, edits);
+        assert!(keys.is_empty());
+        let edits = bind(style, &keys, chord("ctrl+shift+f"), None);
+        let keymap = apply(&mut keys, edits);
+        assert_eq!(keymap.chords(Action::Search).count(), 0);
+
+        let edits = bind(style, &keys, chord("f7"), Some(Action::Search));
+        apply(&mut keys, edits);
+        let edits = reset(style, &keys, Action::Search);
+        let keymap = apply(&mut keys, edits);
+        assert!(keys.is_empty());
+        let chords: Vec<_> = keymap.chords(Action::Search).collect();
+        assert_eq!(chords, [chord("ctrl+shift+f")]);
     }
 
     #[test]
@@ -750,8 +915,8 @@ mod tests {
     }
 
     #[test]
-    fn iterm2_shortcuts_use_alt_for_command() {
-        let keymap = Keymap::new(Style::Iterm2, &BTreeMap::new()).0;
+    fn mac_shortcuts_use_alt_for_command() {
+        let keymap = Keymap::new(Style::Mac, &BTreeMap::new()).0;
         for (key, mods, action) in [
             ("t", ALT, Action::NewTab),
             ("ㅅ", ALT, Action::NewTab),

@@ -23,7 +23,7 @@ if (-not $SkipBuild) {
         "--remap-path-prefix=$root=tessel"
         "-Clink-arg=/PDBALTPATH:%_PDB%"
     ) -join [char]0x1f
-    & cargo build --release --manifest-path "$root\Cargo.toml" -p app -p host
+    & cargo build --release --manifest-path "$root\Cargo.toml" -p app -p host -p sftp
     if ($LASTEXITCODE -ne 0) { throw 'build failed' }
 }
 $manifest = [IO.File]::ReadAllText("$root\Cargo.toml")

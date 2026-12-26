@@ -1,10 +1,10 @@
 # Tessel 설정 파일
 # 저장하면 바로 적용됩니다. 지운 항목은 기본값으로 돌아갑니다.
 
-# 창 모양과 단축키. "windows" 또는 "iterm2"
-# iterm2 단축키는 Mac의 Command 자리에 있는 Alt를 씁니다. (Alt+T 새 탭, Alt+D 분할)
-appearance = "iterm2"
-shortcuts = "iterm2"
+# 창 모양과 단축키. "windows" 또는 "mac"
+# mac 단축키는 Mac의 Command 자리에 있는 Alt를 씁니다. (Alt+T 새 탭, Alt+D 분할)
+appearance = "mac"
+shortcuts = "mac"
 
 # 창의 닫기(X) 버튼. "quit" 또는 "background"
 #   quit: 창과 그 안의 셸을 모두 끝냅니다. 실행 중인 명령이 있으면 먼저 묻습니다.
@@ -12,10 +12,10 @@ shortcuts = "iterm2"
 close_button = "quit"
 
 # 색상 테마. 기본 제공:
-#   어두운 테마: Tessel Dark, iTerm2 Dark, Catppuccin Mocha, Dracula, Gruvbox Dark,
-#               Nord, One Dark, Solarized Dark, Tokyo Night
+#   어두운 테마: Tessel Dark, Catppuccin Mocha, Dracula, Gruvbox Dark, Nord,
+#               One Dark, Solarized Dark, Tokyo Night
 #   밝은 테마:   Tessel Light, Catppuccin Latte, One Light, Solarized Light
-theme = "iTerm2 Dark"
+theme = "Tessel Dark"
 
 # 새 탭에서 열 프로필의 이름
 default_profile = "Windows PowerShell"
@@ -45,10 +45,25 @@ capslock_hangul = true
 # Tessel 창에서 Win+C, Win+V로도 복사하고 붙여넣습니다. (Mac의 Command 키처럼)
 win_copy_paste = true
 
+# Shift+Enter를 누를 때. "auto", "newline", "enter"
+#   auto: 프로그램이 지원하면 Shift+Enter를 그대로 알리고, 아니면 셸에서는 줄을 바꾸고
+#         전체 화면 프로그램에서는 Enter로 보냅니다.
+#   newline: 언제나 줄바꿈(Alt+Enter)을 보냅니다.  enter: 언제나 Enter와 같습니다.
+shift_enter = "auto"
+
 [font]
 family = "Cascadia Mono"
 size = 11.0        # 포인트 (6 ~ 72)
 line_height = 1.0  # 줄 높이 배율 (0.8 ~ 2.0)
+
+# 커서. 프로그램이 모양을 직접 정하면 그 모양을 따릅니다.
+[cursor]
+shape = "block"    # "block", "beam", "underline"
+blink = false
+
+[window]
+padding = 0        # 글자 둘레의 추가 여백 (0 ~ 40)
+opacity = 1.0      # 배경 불투명도 (0.3 ~ 1.0)
 
 # 단축키: "키 조합" = "동작". "none"으로 두면 기본 단축키를 해제합니다.
 # 조합 키는 ctrl, shift, alt, win이고, 특수 키는 up, down, left, right, home, end,
@@ -90,7 +105,7 @@ line_height = 1.0  # 줄 높이 배율 (0.8 ~ 2.0)
 #     font_reset (ctrl+0)                 toggle_fullscreen (f11, alt+enter)
 #     detach_window (ctrl+shift+q)        minimize
 #     close_all_sessions                  quit
-#     open_config
+#     open_config                         open_sftp
 [keys]
 # "ctrl+v" = "none"
 # "ctrl+shift+x" = "close_tab"

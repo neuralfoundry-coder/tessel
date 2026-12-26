@@ -10,6 +10,8 @@ Only the host sends `Event::PtyWrite` replies to the shell; the UI ignores them.
 Shared types are in `crates/term-core/src/types.rs` and
 `crates/protocol/src/messages.rs`. Changing either needs agreement from every owner.
 
+`tessel-sftp.exe` (`crates/sftp`) is a separate program that needs neither of them.
+
 ## term-core
 
 ```rust
@@ -43,6 +45,9 @@ impl Terminal {
     /// Hides the output rows of a finished block in `frame()`.
     pub fn toggle_fold(&mut self, id: u64) -> bool;
 
+    /// The cursor that programs get unless they choose one themselves.
+    pub fn set_default_cursor(&mut self, shape: CursorShape, blinking: bool);
+
     /// VT bytes that recreate screen, scrollback, modes, cursor, and blocks (with
     /// ids and times) in a fresh `Terminal` of the same size.
     pub fn snapshot(&self) -> Vec<u8>;
@@ -52,6 +57,10 @@ impl Terminal {
 Blocks come from OSC 133 `A`, `B`, `C`, `D;<exit>`; the cwd from OSC 7 and OSC 9;9.
 The command line comes from OSC 633 `E;<escaped>` (VS Code escaping: `\\`, `\xHH`).
 Marks must survive reflow on resize and scrollback trimming.
+
+Of the kitty keyboard protocol only "disambiguate escape codes" is supported, and queries
+are answered accordingly. The stacks of both screens are part of the snapshot. A new shell
+prompt resets them, in case a program died without doing so.
 
 ## protocol
 
@@ -78,7 +87,8 @@ pub struct Theme { pub fg: [u8;3], pub bg: [u8;3], pub cursor: [u8;3], pub selec
 pub struct FontConfig { pub family: String, pub size_pt: f32, pub line_height: f32 }
 pub struct Rect { pub x: f32, pub y: f32, pub w: f32, pub h: f32 } // physical pixels
 pub struct PaneView<'a> { pub rect: Rect, pub frame: &'a Frame, pub theme: &'a Theme,
-    pub focused: bool, pub cursor_on: bool, pub preedit: Option<&'a str> }
+    pub focused: bool, pub cursor_on: bool, pub preedit: Option<&'a str>,
+    pub transparent: bool /* the caller paints the background */ }
 impl Renderer {
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat,
         font: &FontConfig, scale: f32) -> anyhow::Result<Self>;
@@ -127,6 +137,18 @@ pub fn filter<'a>(query: &str, items: &'a [PaletteItem]) -> Vec<&'a PaletteItem>
 // hotkey.rs
 pub fn register(spec: &str, on_press: impl Fn() + Send + 'static) -> anyhow::Result<HotkeyGuard>; // error on conflict
 ```
+
+Settings (`settings/`) are previewed in memory while a control is being used and written
+with `config::update` when it is let go. The file watcher then tells the other windows.
+Unknown values in the file are listed in `Config::warnings` and replaced by the default.
+
+## sftp
+
+`ssh.rs` starts the SSH program of Windows or WSL without a window, and `client.rs` speaks
+SFTP version 3 over its standard input and output. SSH asks for passwords and host keys by
+starting `tessel-sftp.exe` again as `SSH_ASKPASS` (`askpass.rs`); nothing is accepted or
+stored on the user's behalf. `transfer.rs` writes to `<name>.part` and renames at the end.
+Names from the server are checked in `names.rs` before they are used on this PC.
 
 ## Windows
 

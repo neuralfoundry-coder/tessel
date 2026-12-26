@@ -10,12 +10,12 @@ if (-not $SkipBuild) {
     $env:CARGO_TARGET_DIR = $TargetDir
     # Cargo looks for .cargo\config.toml from the current folder.
     Set-Location $root
-    & cargo build --release --manifest-path "$root\Cargo.toml" -p app -p host
+    & cargo build --release --manifest-path "$root\Cargo.toml" -p app -p host -p sftp
     if ($LASTEXITCODE -ne 0) { throw 'build failed' }
 }
 
 New-Item -ItemType Directory -Force $dest | Out-Null
-$files = @("$TargetDir\release\tessel.exe", "$TargetDir\release\tessel-host.exe")
+$files = @("$TargetDir\release\tessel.exe", "$TargetDir\release\tessel-host.exe", "$TargetDir\release\tessel-sftp.exe")
 $conpty = "$root\third_party\conpty"
 if (Test-Path $conpty) {
     $files += Get-ChildItem $conpty -File | Where-Object Extension -In '.dll', '.exe' | ForEach-Object FullName
@@ -33,9 +33,11 @@ foreach ($file in $files) {
 Get-ChildItem $dest -Filter '*.old-*' | Remove-Item -Force -ErrorAction SilentlyContinue
 
 $shell = New-Object -ComObject WScript.Shell
-$link = $shell.CreateShortcut((Join-Path ([Environment]::GetFolderPath('Programs')) 'Tessel.lnk'))
-$link.TargetPath = Join-Path $dest 'tessel.exe'
-$link.WorkingDirectory = $env:USERPROFILE
-$link.Description = 'Tessel terminal'
-$link.Save()
+foreach ($app in @('Tessel', 'tessel.exe', 'Tessel terminal'), @('Tessel SFTP', 'tessel-sftp.exe', 'File transfer over SSH')) {
+    $link = $shell.CreateShortcut((Join-Path ([Environment]::GetFolderPath('Programs')) "$($app[0]).lnk"))
+    $link.TargetPath = Join-Path $dest $app[1]
+    $link.WorkingDirectory = $env:USERPROFILE
+    $link.Description = $app[2]
+    $link.Save()
+}
 "installed to $dest"

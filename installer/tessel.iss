@@ -45,6 +45,7 @@ Type: files; Name: "{app}\*.old-*"
 [Files]
 Source: "{#BinDir}\tessel.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#BinDir}\tessel-host.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#BinDir}\tessel-sftp.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Root}\third_party\conpty\conpty.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Root}\third_party\conpty\OpenConsole.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Root}\third_party\conpty\LICENSE"; DestDir: "{app}"; DestName: "ConPTY-LICENSE.txt"; Flags: ignoreversion
@@ -59,6 +60,7 @@ Source: "{#Root}\third_party\cascadia\CascadiaMono.ttf"; DestDir: "{autofonts}";
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\tessel.exe"; WorkingDir: "{%USERPROFILE}"
+Name: "{autoprograms}\{#AppName} SFTP"; Filename: "{app}\tessel-sftp.exe"; WorkingDir: "{%USERPROFILE}"
 Name: "{autoprograms}\{#AppName} Linux 설정"; Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\setup-linux.ps1"""; IconFilename: "{app}\tessel.exe"; WorkingDir: "{%USERPROFILE}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\tessel.exe"; WorkingDir: "{%USERPROFILE}"; Tasks: desktopicon
 
@@ -91,7 +93,8 @@ begin
 end;
 
 { A running program can be renamed but not overwritten. Only the window is closed; the
-  session host and its shells keep running from the renamed files. }
+  session host with its shells and the SFTP window with its transfers keep running from the
+  renamed files. }
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Names: array of String;
@@ -101,7 +104,7 @@ begin
   Result := '';
   StopPrograms('tessel');
   Suffix := '.old-' + GetDateTimeString('yyyymmddhhnnss', #0, #0);
-  Names := ['tessel.exe', 'tessel-host.exe', 'conpty.dll', 'OpenConsole.exe'];
+  Names := ['tessel.exe', 'tessel-host.exe', 'tessel-sftp.exe', 'conpty.dll', 'OpenConsole.exe'];
   for I := 0 to GetArrayLength(Names) - 1 do
   begin
     Path := ExpandConstant('{app}\') + Names[I];
@@ -122,7 +125,7 @@ end;
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usUninstall then
-    StopPrograms('tessel,tessel-host,OpenConsole');
+    StopPrograms('tessel,tessel-host,tessel-sftp,OpenConsole');
   if (CurUninstallStep = usPostUninstall) and not UninstallSilent then
     if MsgBox('설정과 저장된 화면 기록도 지울까요?', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
     begin

@@ -5,6 +5,8 @@ use winit::event::{ElementState, KeyEvent};
 use winit::keyboard::{Key, KeyCode, KeyLocation, ModifiersState, NamedKey, PhysicalKey};
 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
 
+use crate::config::ShiftEnter;
+
 /// Largest number of reports one wheel event can produce.
 const MAX_WHEEL_STEPS: u32 = 100;
 /// Pastes longer than this ask for confirmation.
@@ -113,6 +115,11 @@ pub fn encode_key(event: &KeyInput, mods: ModifiersState, modes: &Modes) -> Opti
     if is_altgr_text(event, mods) {
         return event.text.as_ref().map(|t| t.clone().into_bytes());
     }
+    if modes.disambiguate_keys
+        && let Some(bytes) = encode_csi_u(event, mods)
+    {
+        return Some(bytes);
+    }
     if let Some(bytes) = encode_app_keypad(event, mods, modes) {
         return Some(bytes);
     }
@@ -121,6 +128,43 @@ pub fn encode_key(event: &KeyInput, mods: ModifiersState, modes: &Modes) -> Opti
         Key::Dead(_) => None,
         _ => encode_character(event, mods),
     }
+}
+
+/// The kitty keyboard protocol with the "disambiguate" flag. `None` for the keys that keep
+/// their xterm form.
+fn encode_csi_u(event: &KeyInput, mods: ModifiersState) -> Option<Vec<u8>> {
+    let chord = mods.control_key() || mods.alt_key();
+    let code = match &event.logical {
+        Key::Named(NamedKey::Escape) => 27,
+        // Without a modifier these stay as they are, so that a shell remains usable after a
+        // program died without turning the protocol off.
+        Key::Named(NamedKey::Enter) if !mods.is_empty() => 13,
+        Key::Named(NamedKey::Tab) if !mods.is_empty() => 9,
+        Key::Named(NamedKey::Backspace) if !mods.is_empty() => 127,
+        Key::Named(NamedKey::Space) if chord => 32,
+        // Its xterm form reads as a cursor position report when modified.
+        Key::Named(NamedKey::F3) => {
+            return Some(match modifier_param(mods) {
+                1 => b"\x1b[13~".to_vec(),
+                param => format!("\x1b[13;{param}~").into_bytes(),
+            });
+        }
+        Key::Named(_) | Key::Dead(_) => return None,
+        _ if chord => {
+            let base = match &event.unmodified {
+                Key::Character(c) => single_char(c).filter(|c| !is_hangul(*c)),
+                _ => None,
+            };
+            // The key without Shift: `a` for Ctrl+Shift+A.
+            let ch = base.or_else(|| us_base_char(event.physical))?;
+            u32::from(ch.to_lowercase().next()?)
+        }
+        _ => return None,
+    };
+    Some(match modifier_param(mods) {
+        1 => format!("\x1b[{code}u").into_bytes(),
+        param => format!("\x1b[{code};{param}u").into_bytes(),
+    })
 }
 
 fn encode_app_keypad(event: &KeyInput, mods: ModifiersState, modes: &Modes) -> Option<Vec<u8>> {
@@ -164,6 +208,18 @@ fn with_alt(mods: ModifiersState, bytes: &[u8]) -> Vec<u8> {
     out
 }
 
+/// What Shift+Enter sends if the user fixed it, whatever the program supports.
+pub fn shift_enter(event: &KeyInput, mods: ModifiersState, choice: ShiftEnter) -> Option<Vec<u8>> {
+    if event.logical != Key::Named(NamedKey::Enter) || mods != ModifiersState::SHIFT {
+        return None;
+    }
+    match choice {
+        ShiftEnter::Auto => None,
+        ShiftEnter::Newline => Some(b"\x1b\r".to_vec()),
+        ShiftEnter::Enter => Some(b"\r".to_vec()),
+    }
+}
+
 fn encode_named(key: NamedKey, mods: ModifiersState, modes: &Modes) -> Option<Vec<u8>> {
     let param = modifier_param(mods);
     // CSI <letter>, or SS3 <letter> in application cursor mode.
@@ -196,7 +252,8 @@ fn encode_named(key: NamedKey, mods: ModifiersState, modes: &Modes) -> Option<Ve
 
     match key {
         // Shift+Enter is a line break: sent as Alt+Enter, which shells and Claude Code
-        // understand. Full-screen programs such as vim would take the escape as a key.
+        // understand. Full-screen programs such as vim would take the escape as a key;
+        // those that tell the two apart use the kitty protocol, handled above.
         NamedKey::Enter if mods == ModifiersState::SHIFT && !modes.alt_screen => {
             Some(b"\x1b\r".to_vec())
         }
@@ -604,6 +661,56 @@ mod tests {
         assert_eq!(named(NamedKey::Backspace, ALT, &m).unwrap(), "\x1b\x7f");
         assert_eq!(named(NamedKey::Space, CTRL, &m).unwrap(), "\0");
         assert_eq!(named(NamedKey::Escape, NONE, &m).unwrap(), "\x1b");
+    }
+
+    #[test]
+    fn kitty_protocol_tells_ambiguous_keys_apart() {
+        for alt_screen in [false, true] {
+            let m = Modes {
+                disambiguate_keys: true,
+                alt_screen,
+                ..Modes::default()
+            };
+            for (key, mods, want) in [
+                (NamedKey::Enter, SHIFT, "\x1b[13;2u"),
+                (NamedKey::Enter, CTRL, "\x1b[13;5u"),
+                (NamedKey::Enter, NONE, "\r"),
+                (NamedKey::Tab, NONE, "\t"),
+                (NamedKey::Tab, SHIFT, "\x1b[9;2u"),
+                (NamedKey::Backspace, NONE, "\x7f"),
+                (NamedKey::Backspace, ALT, "\x1b[127;3u"),
+                (NamedKey::Escape, NONE, "\x1b[27u"),
+                (NamedKey::Space, CTRL, "\x1b[32;5u"),
+                (NamedKey::ArrowUp, CTRL, "\x1b[1;5A"),
+                (NamedKey::F3, NONE, "\x1b[13~"),
+            ] {
+                assert_eq!(named(key, mods, &m).unwrap(), want);
+            }
+            let c = char_key("c", KeyCode::KeyC);
+            assert_eq!(enc(&c, NONE, &m).unwrap(), "c");
+            assert_eq!(enc(&c, CTRL, &m).unwrap(), "\x1b[99;5u");
+            assert_eq!(enc(&c, ALT, &m).unwrap(), "\x1b[99;3u");
+            let upper = char_key("C", KeyCode::KeyC);
+            assert_eq!(enc(&upper, SHIFT, &m).unwrap(), "C");
+            assert_eq!(enc(&upper, CTRL | SHIFT, &m).unwrap(), "\x1b[99;6u");
+            // With the Korean IME on.
+            let jamo = char_key("ㅊ", KeyCode::KeyC);
+            assert_eq!(enc(&jamo, CTRL, &m).unwrap(), "\x1b[99;5u");
+            assert_eq!(enc(&char_key("한", KeyCode::KeyG), NONE, &m).unwrap(), "한");
+            let mut at = char_key("@", KeyCode::KeyQ);
+            at.unmodified = ch("q");
+            assert_eq!(enc(&at, CTRL | ALT, &m).unwrap(), "@");
+        }
+    }
+
+    #[test]
+    fn shift_enter_can_be_fixed() {
+        let enter = KeyInput::press(Key::Named(NamedKey::Enter), KeyCode::Enter);
+        let send = |choice, mods| shift_enter(&enter, mods, choice);
+        assert_eq!(send(ShiftEnter::Newline, SHIFT).unwrap(), b"\x1b\r");
+        assert_eq!(send(ShiftEnter::Enter, SHIFT).unwrap(), b"\r");
+        assert_eq!(send(ShiftEnter::Auto, SHIFT), None);
+        assert_eq!(send(ShiftEnter::Newline, NONE), None);
     }
 
     #[test]

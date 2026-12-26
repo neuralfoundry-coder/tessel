@@ -719,6 +719,34 @@ impl<T> Term<T> {
         self.active_charset
     }
 
+    /// Tessel: the keyboard mode stacks of the primary and the alternate screen, bottom first.
+    pub fn keyboard_mode_stacks(&self) -> [&[KeyboardModes]; 2] {
+        let active = &self.keyboard_mode_stack[..];
+        let inactive = &self.inactive_keyboard_mode_stack[..];
+        if self.mode.contains(TermMode::ALT_SCREEN) {
+            [inactive, active]
+        } else {
+            [active, inactive]
+        }
+    }
+
+    /// Tessel: drops the keyboard modes that a program left behind.
+    pub fn reset_keyboard_modes(&mut self) {
+        self.keyboard_mode_stack.clear();
+        self.inactive_keyboard_mode_stack.clear();
+        self.mode.remove(TermMode::KITTY_KEYBOARD_PROTOCOL);
+    }
+
+    /// Tessel: how the cursor looks unless the program chose a style.
+    pub fn set_default_cursor_style(&mut self, style: CursorStyle) {
+        self.config.default_cursor_style = style;
+    }
+
+    /// Tessel: the cursor style that the program chose.
+    pub fn chosen_cursor_style(&self) -> Option<CursorStyle> {
+        self.cursor_style
+    }
+
     /// Tessel: whether a column is a tabstop.
     pub fn is_tabstop(&self, column: Column) -> bool {
         self.tabs[column]
@@ -1487,10 +1515,13 @@ impl<T: EventListener> Handler for Term<T> {
             return;
         }
 
+        // Tessel: the flags that its key encoder does not implement are never active, which
+        // programs can tell from the report.
+        let mode = mode & KeyboardModes::DISAMBIGUATE_ESC_CODES;
         trace!("Pushing `{mode:?}` keyboard mode into the stack");
 
         if self.keyboard_mode_stack.len() >= KEYBOARD_MODE_STACK_MAX_DEPTH {
-            let removed = self.title_stack.remove(0);
+            let removed = self.keyboard_mode_stack.remove(0);
             trace!(
                 "Removing '{removed:?}' from bottom of keyboard mode stack that exceeds its \
                  maximum depth"
@@ -1529,7 +1560,22 @@ impl<T: EventListener> Handler for Term<T> {
             return;
         }
 
+        // Tessel: only the implemented flag, and the entry that reports and pops read follows.
+        let mode = mode & KeyboardModes::DISAMBIGUATE_ESC_CODES;
+        let flag = TermMode::DISAMBIGUATE_ESC_CODES;
+        let active = self.mode.contains(flag);
         self.set_keyboard_mode(mode.into(), apply);
+        if self.mode.contains(flag) != active {
+            let mode = if active {
+                KeyboardModes::NO_MODE
+            } else {
+                KeyboardModes::DISAMBIGUATE_ESC_CODES
+            };
+            match self.keyboard_mode_stack.last_mut() {
+                Some(top) => *top = mode,
+                None => self.keyboard_mode_stack.push(mode),
+            }
+        }
     }
 
     #[inline]

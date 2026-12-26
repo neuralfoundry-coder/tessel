@@ -143,6 +143,7 @@ impl Terminal {
         let queue = Queue::default();
         let config = Config {
             scrolling_history: scrollback,
+            kitty_keyboard: true,
             ..Config::default()
         };
         Self {
@@ -201,6 +202,17 @@ impl Terminal {
         self.update_folds();
     }
 
+    /// How the cursor looks until a program chooses for itself.
+    pub fn set_default_cursor(&mut self, shape: CursorShape, blinking: bool) {
+        let shape = match shape {
+            CursorShape::Block => ansi::CursorShape::Block,
+            CursorShape::Underline => ansi::CursorShape::Underline,
+            CursorShape::Beam => ansi::CursorShape::Beam,
+        };
+        self.term
+            .set_default_cursor_style(ansi::CursorStyle { shape, blinking });
+    }
+
     pub fn resize(&mut self, size: Size) {
         self.term.resize(Dims::new(size));
         self.content_changed();
@@ -226,6 +238,7 @@ impl Terminal {
             mouse_drag: has(TermMode::MOUSE_DRAG),
             mouse_motion: has(TermMode::MOUSE_MOTION),
             mouse_sgr: has(TermMode::SGR_MOUSE),
+            disambiguate_keys: has(TermMode::DISAMBIGUATE_ESC_CODES),
         }
     }
 

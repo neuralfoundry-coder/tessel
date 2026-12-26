@@ -102,6 +102,7 @@ impl Fixture {
             theme: &self.theme,
             focused,
             cursor_on,
+            transparent: false,
             preedit,
         };
         self.r
@@ -405,6 +406,7 @@ fn panes_clip_and_the_scissor_is_restored() {
             theme: &theme,
             focused,
             cursor_on,
+            transparent: false,
             preedit,
         }
     };

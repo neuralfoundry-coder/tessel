@@ -79,6 +79,7 @@ fn main() {
                 theme,
                 focused,
                 cursor_on,
+                transparent: false,
                 preedit,
             };
             let start = Instant::now();

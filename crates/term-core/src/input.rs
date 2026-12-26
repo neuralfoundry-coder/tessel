@@ -230,6 +230,7 @@ mod tests {
         fn new(terminal: &Terminal, scrollback: usize) -> Self {
             let config = Config {
                 scrolling_history: scrollback,
+                kitty_keyboard: true,
                 ..Config::default()
             };
             let term = Term::new(config, terminal.term.grid(), Queue::default());
@@ -416,6 +417,12 @@ mod tests {
         b"\x1b_x\x1b\\",
         b"\x1b[?2026h",
         b"\x1b[?2026l",
+        b"\x1b[>1u",
+        b"\x1b[>31u",
+        b"\x1b[=1u",
+        b"\x1b[=1;3u",
+        b"\x1b[<u",
+        b"\x1b[<9u",
         b"\x1b]133;A\x07",
         b"\x1b]2;t\x07",
         b"\x1bc",

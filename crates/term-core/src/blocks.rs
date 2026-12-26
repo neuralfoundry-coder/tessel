@@ -118,6 +118,8 @@ impl Terminal {
                     // Windows reports NTSTATUS codes either signed or unsigned.
                     .map(|code| code as i32);
                 self.close_block(code);
+                // It may have died without restoring the keyboard either.
+                self.term.reset_keyboard_modes();
             }
             _ => {}
         }

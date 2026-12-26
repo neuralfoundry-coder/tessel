@@ -5,4 +5,5 @@ pub mod hotkey;
 pub mod input;
 pub mod keymap;
 pub mod layout;
+pub mod look;
 pub mod palette;
