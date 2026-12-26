@@ -1,10 +1,18 @@
+![Tessel 실행 화면: 분할 창, 명령 타임라인, 맨 위에 고정된 명령](docs/images/tessel.png)
+
 # Tessel
 
-Windows용 GPU 터미널입니다. 창을 닫거나 앱이 비정상 종료돼도 셸은 계속 실행되고, 다시 열면 그대로 이어집니다.
+[![다운로드](https://img.shields.io/github/v/release/neuralfoundry-coder/tessel?label=%EB%8B%A4%EC%9A%B4%EB%A1%9C%EB%93%9C)](https://github.com/neuralfoundry-coder/tessel/releases/latest)
+[![Sponsor](https://img.shields.io/badge/Sponsor-%E2%9D%A4-ea4aaa?logo=githubsponsors)](https://github.com/sponsors/neuralfoundry-coder)
+[![라이선스: 개인 비상업용 무료](https://img.shields.io/badge/license-personal%20noncommercial-blue)](LICENSE.md)
+
+Windows용 터미널입니다. 화면을 그래픽 장치로 그려 출력이 많아도 부드럽습니다. **별도 그래픽카드는 필요 없습니다.** 내장 그래픽이면 충분하고, 그래픽 장치가 없으면 CPU로 그립니다.
+
+앱이 비정상 종료돼도 셸은 계속 실행되고, 다시 열면 그대로 이어집니다.
 
 ## 설치와 업데이트
 
-`dist\Tessel-Setup-<버전>.exe`를 실행하면 됩니다. 설치 파일은 `tools\make-installer.ps1`로 만듭니다 (Inno Setup 6 필요).
+[Releases](https://github.com/neuralfoundry-coder/tessel/releases/latest)에서 `Tessel-Setup-<버전>.exe`를 받아 실행하면 됩니다. 코드 서명이 없어 Windows가 경고하면 `추가 정보` → `실행`을 누르세요. 설치 파일은 `tools\make-installer.ps1`로 만듭니다 (Inno Setup 6 필요).
 제거는 Windows 설정의 설치된 앱에서 합니다. 개발 중에는 아래 스크립트로 바로 설치할 수도 있습니다.
 
 ```powershell
@@ -26,6 +34,8 @@ WSL2의 Ubuntu를 기본 셸로 씁니다. 관리자 승인과 재부팅이 한 
 - macOS의 `open`, `pbcopy`, `pbpaste`를 WSL과 Git Bash의 bash 프롬프트에서 쓸 수 있습니다. `open`은 파일, 폴더, URL만 받습니다.
 
 ## 설정과 환경 변수
+
+![설정 화면](docs/images/settings.png)
 
 Ctrl+,를 누르면 설정 화면이 열리고, 바꾼 내용은 바로 적용됩니다.
 
@@ -125,3 +135,13 @@ cargo clippy --workspace --all-targets -- -D warnings
 ```
 
 `tools\ui-drive.ps1`은 실제 세션과 분리된 창을 띄워 키 입력과 스크린샷으로 UI를 점검합니다.
+
+## 후원
+
+Tessel이 도움이 되었다면 [GitHub Sponsors](https://github.com/sponsors/neuralfoundry-coder)로 개발을 응원해 주세요.
+
+## 라이선스
+
+**개인의 비상업적 사용만 무료입니다.** 상업적 이용, 회사나 단체에서의 사용, 재배포는 사전 허가가 필요합니다. 전체 조건은 [LICENSE.md](LICENSE.md)에 있고, 허가는 [Issues](https://github.com/neuralfoundry-coder/tessel/issues)로 문의하세요.
+
+함께 제공되는 다른 저작자의 구성 요소에는 각자의 라이선스가 적용됩니다. [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt)를 보세요.

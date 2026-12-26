@@ -20,6 +20,7 @@ PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.19041
+LicenseFile={#LicenseText}
 SetupIconFile={#Root}\assets\tessel.ico
 UninstallDisplayIcon={app}\tessel.exe
 WizardStyle=modern
@@ -48,6 +49,8 @@ Source: "{#Root}\third_party\conpty\conpty.dll"; DestDir: "{app}"; Flags: ignore
 Source: "{#Root}\third_party\conpty\OpenConsole.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Root}\third_party\conpty\LICENSE"; DestDir: "{app}"; DestName: "ConPTY-LICENSE.txt"; Flags: ignoreversion
 Source: "{#Root}\tools\setup-linux.ps1"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#LicenseText}"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
+Source: "{#Root}\THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Root}\installer\packages.txt"; DestDir: "{app}"; Flags: ignoreversion
 ; Existing settings are never replaced or removed.
 Source: "{#Root}\installer\config.toml"; DestDir: "{userappdata}\tessel"; Flags: onlyifdoesntexist uninsneveruninstall

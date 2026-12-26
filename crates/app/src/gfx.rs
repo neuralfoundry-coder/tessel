@@ -225,11 +225,13 @@ async fn pick_adapter(
     surface: &wgpu::Surface<'static>,
     window: &Window,
 ) -> Result<wgpu::Adapter> {
+    // Draws without a graphics card, for tests and for broken drivers.
+    let software = std::env::var_os("TESSEL_SOFTWARE_RENDER").is_some();
     let display = window
         .current_monitor()
         .and_then(|monitor| monitor.name())
         .and_then(|name| crate::platform::display_adapter(&name));
-    if let Some(display) = display {
+    if let Some(display) = display.filter(|_| !software) {
         let mut adapters = instance.enumerate_adapters(wgpu::Backends::all()).await;
         adapters.retain(|a| a.get_info().name == display && a.is_surface_supported(surface));
         // The same GPU is listed once per graphics API.
@@ -238,13 +240,17 @@ async fn pick_adapter(
             return Ok(adapter);
         }
     }
-    instance
-        .request_adapter(&wgpu::RequestAdapterOptions {
+    let request = |force_fallback_adapter| {
+        instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::LowPower,
-            force_fallback_adapter: false,
+            force_fallback_adapter,
             compatible_surface: Some(surface),
             apply_limit_buckets: false,
         })
-        .await
-        .context("no usable GPU adapter")
+    };
+    if !software && let Ok(adapter) = request(false).await {
+        return Ok(adapter);
+    }
+    // Windows includes a renderer that needs only the processor.
+    request(true).await.context("no usable graphics adapter")
 }
