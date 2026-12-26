@@ -97,6 +97,20 @@ __tessel_macos() {
     done
 }
 
+# Git Bash starts with a two-line prompt of its own; use the one Ubuntu has instead,
+# plus the Git branch. A prompt that the user chose stays.
+__tessel_ubuntu_like() {
+    [[ -n $MSYSTEM ]] || return
+    if [[ -d ~/.local/bin && :$PATH: != *":$HOME/.local/bin:"* ]]; then
+        PATH=$HOME/.local/bin:$PATH
+    fi
+    if [[ $PS1 == *'$TITLEPREFIX:$PWD'* && $PS1 == *'$MSYSTEM '* ]]; then
+        local branch=
+        declare -F __git_ps1 >/dev/null && branch='\[\e[36m\]$(__git_ps1)'
+        PS1='\[\e]0;\u@\h: \w\a\]\[\e[1;32m\]\u@\h\[\e[0m\]:\[\e[1;34m\]\w'$branch'\[\e[0m\]\$ '
+    fi
+}
+
 __tessel_open() {
     local target
     if [[ $# == 0 || $1 == -* ]]; then
@@ -151,6 +165,7 @@ __tessel_install() {
 if [[ $- == *i* && -z $__tessel_next ]]; then
     __tessel_install
     __tessel_macos
+    __tessel_ubuntu_like
     # This prompt is already being prepared; join in.
     __tessel_restore_status
     __tessel_prompt_start

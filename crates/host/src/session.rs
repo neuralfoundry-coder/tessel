@@ -416,6 +416,8 @@ fn command(spec: &SpawnSpec) -> CommandBuilder {
     cmd.args(&spec.argv[1..]);
     if let Some(cwd) = &spec.cwd {
         cmd.cwd(cwd);
+    } else {
+        cmd.args(shell::wsl_home(&spec.argv));
     }
     cmd.env_remove("TESSEL_PIPE");
     cmd.env_remove("TESSEL_STATE_DIR");

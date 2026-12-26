@@ -94,6 +94,22 @@ pub fn integrate(argv: &[String], env: impl Fn(&str) -> Option<String>) -> Injec
     }
 }
 
+/// Starts WSL in the Linux home directory rather than in the Windows one, unless the
+/// launch says where to start.
+pub fn wsl_home(argv: &[String]) -> Vec<String> {
+    let is_wsl = argv.first().is_some_and(|program| {
+        let stem = Path::new(program).file_stem();
+        stem.is_some_and(|s| s.eq_ignore_ascii_case("wsl"))
+    });
+    // Anything beyond the choice of distribution and user may be a command line.
+    let options = ["-d", "--distribution", "--distribution-id", "-u", "--user"];
+    if is_wsl && options_only(&argv[1..], &[], &options) {
+        vec!["--cd".into(), "~".into()]
+    } else {
+        Vec::new()
+    }
+}
+
 fn bash_env() -> Vec<(String, String)> {
     vec![
         (SCRIPT_VAR.into(), strip_comments(BASH)),
@@ -205,6 +221,21 @@ mod tests {
         ] {
             assert_eq!(inject(argv), Injection::default(), "{argv:?}");
         }
+    }
+
+    #[test]
+    fn wsl_starts_at_the_linux_home() {
+        let home = |argv: &[&str]| {
+            let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
+            wsl_home(&argv).len() == 2
+        };
+        assert!(home(&[r"C:\Windows\System32\wsl.exe", "-d", "Ubuntu"]));
+        assert!(home(&["wsl"]));
+        assert!(!home(&["wsl", "--cd", "/tmp"]));
+        assert!(!home(&["wsl", "~"]));
+        assert!(!home(&["wsl", "-e", "ls"]));
+        assert!(!home(&["bash.exe", "-l"]));
+        assert!(!home(&[]));
     }
 
     #[test]

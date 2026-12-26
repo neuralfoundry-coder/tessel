@@ -199,6 +199,7 @@ fn git_bash_reports_marks() {
     ui.run(id, "echo \"left=[$TESSEL_SHELL_INTEGRATION]\"");
     let screen = text(ui.panes.get_mut(&id).unwrap());
     assert!(screen.lines().any(|l| l == "code=7"), "{screen}");
+    assert!(screen.contains(":/c/Windows$ (exit 7)"), "{screen}");
     assert!(screen.lines().any(|l| l == "left=[]"), "{screen}");
 
     // The macOS commands. The UI, not the host, stores what pbcopy sends.

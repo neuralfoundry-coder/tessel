@@ -18,11 +18,8 @@ powershell -ExecutionPolicy Bypass -File tools\install.ps1
 
 ## Linux 명령 쓰기
 
-WSL2의 Ubuntu를 기본 셸로 씁니다. WSL을 켜고 재부팅한 뒤 한 번 실행합니다.
-
-```powershell
-powershell -ExecutionPolicy Bypass -File D:\dev\tessel\tools\setup-linux.ps1
-```
+WSL2의 Ubuntu를 기본 셸로 씁니다. WSL을 켜고 재부팅한 뒤 시작 메뉴의 **Tessel Linux 설정**을 한 번 실행합니다.
+표준 패키지, 설명서(`man`), `systemd`까지 설치하고, 새 탭은 Linux 홈(`~`)에서 열립니다.
 
 - Windows 파일은 `/mnt/c`, `/mnt/d`에 있습니다. 프로그램은 `sudo apt install 이름`으로 설치합니다.
 - 큰 프로젝트는 Linux 쪽 폴더(`~`)에 두어야 빠릅니다.

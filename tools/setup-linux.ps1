@@ -21,11 +21,32 @@ if (-not (Test-Distro)) {
 }
 
 Write-Host "`n기본 도구를 설치합니다." -ForegroundColor Cyan
-$packages = 'build-essential git curl wget vim nano less man-db zip unzip rsync tree jq htop tmux zsh file lsof dnsutils netcat-openbsd net-tools python3 python3-pip python3-venv ripgrep fzf bash-completion language-pack-ko' -split ' '
+# ubuntu-standard is what a regular Ubuntu installation has beyond the minimum.
+$packages = 'ubuntu-minimal ubuntu-standard software-properties-common command-not-found manpages manpages-dev build-essential git curl wget vim nano less man-db zip unzip rsync tree jq htop tmux zsh file lsof bind9-dnsutils iputils-ping traceroute openssh-client netcat-openbsd net-tools python3 python3-pip python3-venv ripgrep fzf bash-completion language-pack-ko' -split ' '
 & $wsl -d $distro -u root -- apt-get update
 if ($LASTEXITCODE -ne 0) { throw 'apt-get update가 실패했습니다. 인터넷 연결을 확인하고 다시 실행하세요.' }
 & $wsl -d $distro -u root -- env DEBIAN_FRONTEND=noninteractive apt-get install -y @packages
-if ($LASTEXITCODE -ne 0) { throw '도구를 설치하지 못했습니다. 위 오류를 확인하고 다시 실행하세요.' }
+if ($LASTEXITCODE -ne 0) {
+    # One package missing from this release must not hold up the others.
+    foreach ($package in $packages) {
+        & $wsl -d $distro -u root -- env DEBIAN_FRONTEND=noninteractive apt-get install -y -q $package
+        if ($LASTEXITCODE -ne 0) { Write-Warning "$package 을(를) 설치하지 못했습니다." }
+    }
+}
+
+Write-Host "`n설명서와 서비스 관리(systemd)를 켭니다." -ForegroundColor Cyan
+# Minimized images leave out the manual pages.
+& $wsl -d $distro -u root -e bash -c 'if command -v unminimize >/dev/null; then yes | unminimize; fi'
+& $wsl -d $distro -u root -e bash -c 'grep -qsF [boot] /etc/wsl.conf'
+if ($LASTEXITCODE -ne 0) {
+    & $wsl -d $distro -u root -e bash -c '{ echo; echo [boot]; echo systemd=true; } >> /etc/wsl.conf'
+    & $wsl --terminate $distro | Out-Null
+}
+& $wsl -d $distro -u root -e bash -c 'command -v update-command-not-found >/dev/null && update-command-not-found >/dev/null 2>&1'
+
+Write-Host "`n명령을 확인합니다." -ForegroundColor Cyan
+$check = 'm=; for c in ls grep sed awk find xargs apt dpkg sudo systemctl journalctl man ssh scp rsync curl wget git vim nano tmux zsh gcc make python3 pip3 jq htop tree lsof dig nc ip ping ps top crontab; do command -v $c >/dev/null || m=$m,$c; done; echo missing=$m; echo systemd=$(ps -p 1 -o comm=); . /etc/os-release; echo $PRETTY_NAME'
+& $wsl -d $distro -e bash -c $check
 
 $config = Join-Path $env:APPDATA 'tessel\config.toml'
 if (Test-Path $config) {
@@ -34,4 +55,4 @@ if (Test-Path $config) {
     $new = [regex]::Replace($text, '(?m)^default_profile[ \t]*=[^\r\n]*', $line)
     if ($new -ne $text) { [IO.File]::WriteAllText($config, $new, (New-Object Text.UTF8Encoding($false))) }
 }
-Write-Host "`n완료했습니다. Tessel의 새 탭(Ctrl+Shift+T)은 이제 Ubuntu로 열립니다." -ForegroundColor Green
+Write-Host "`n완료했습니다. Tessel의 새 탭은 이제 Ubuntu로 열립니다." -ForegroundColor Green
