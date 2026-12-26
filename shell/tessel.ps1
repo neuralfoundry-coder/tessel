@@ -26,6 +26,8 @@ if ($ExecutionContext.SessionState.LanguageMode -eq 'FullLanguage' -and
     }
     if (Test-Path Function:PSConsoleHostReadLine) {
         $global:__tessel.ReadLine = $function:PSConsoleHostReadLine
+        # Shift+Enter, which arrives as Alt+Enter, breaks the line instead of running it.
+        Set-PSReadLineKeyHandler -Chord Alt+Enter -Function AddLine -ErrorAction Ignore
     }
 
     function global:prompt {

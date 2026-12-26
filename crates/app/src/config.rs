@@ -45,8 +45,19 @@ pub enum Style {
     Iterm2,
 }
 
+/// What the close button of a window does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CloseButton {
+    /// Ends the window and its shells.
+    #[default]
+    Quit,
+    /// Hides the window; its shells keep running.
+    Background,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
+    pub close_button: CloseButton,
     pub appearance: Style,
     pub shortcuts: Style,
     pub font: FontConfig,
@@ -152,6 +163,19 @@ impl Config {
                     format!("`{other}`은(는) 쓸 수 없습니다. windows 또는 iterm2로 쓰세요"),
                 )),
             };
+        let close_button = match &raw.close_button {
+            None => CloseButton::default(),
+            Some(value) => match value.get_ref().as_str() {
+                "quit" => CloseButton::Quit,
+                "background" => CloseButton::Background,
+                other => {
+                    return Err(fail(
+                        &value.span(),
+                        format!("`{other}`은(는) 쓸 수 없습니다. quit 또는 background로 쓰세요"),
+                    ));
+                }
+            },
+        };
         let appearance = style(raw.appearance)?;
         let shortcuts = style(raw.shortcuts)?;
         let scrollback = in_range(text, "scrollback", raw.scrollback, SCROLLBACKS, 10_000)?;
@@ -229,6 +253,7 @@ impl Config {
         };
 
         Ok(Self {
+            close_button,
             appearance,
             shortcuts,
             font,
@@ -327,6 +352,7 @@ fn in_range<T: PartialOrd + std::fmt::Display>(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawConfig {
+    close_button: Option<Spanned<String>>,
     appearance: Option<Spanned<String>>,
     shortcuts: Option<Spanned<String>>,
     theme: Option<Spanned<String>>,
@@ -909,6 +935,11 @@ const DEFAULT_CONFIG: &str = r##"# Tessel 설정 파일
 appearance = "windows"
 shortcuts = "windows"
 
+# 창의 닫기(X) 버튼. "quit" 또는 "background"
+#   quit: 창과 그 안의 셸을 모두 끝냅니다. 실행 중인 명령이 있으면 먼저 묻습니다.
+#   background: 창만 숨기고 셸은 계속 실행합니다. 아이콘이나 핫키로 다시 엽니다.
+close_button = "quit"
+
 # 색상 테마. 기본 제공:
 #   어두운 테마: Tessel Dark, iTerm2 Dark, Catppuccin Mocha, Dracula, Gruvbox Dark,
 #               Nord, One Dark, Solarized Dark, Tokyo Night
@@ -948,6 +979,7 @@ line_height = 1.0  # 줄 높이 배율 (0.8 ~ 2.0)
 #
 # 동작 (기본 단축키):
 #   탭
+#     new_window (ctrl+n)
 #     new_tab (ctrl+shift+t)              profile_menu (ctrl+shift+space)
 #     duplicate_tab (ctrl+shift+d)        close_tab
 #     next_tab (ctrl+tab)                 prev_tab (ctrl+shift+tab)
@@ -979,7 +1011,7 @@ line_height = 1.0  # 줄 높이 배율 (0.8 ~ 2.0)
 #     font_increase (ctrl+plus)           font_decrease (ctrl+minus)
 #     font_reset (ctrl+0)                 toggle_fullscreen (f11, alt+enter)
 #     detach_window (ctrl+shift+q)        minimize
-#     close_all_sessions
+#     close_all_sessions                  quit
 [keys]
 # "ctrl+v" = "none"
 # "ctrl+shift+x" = "close_tab"
@@ -1099,6 +1131,7 @@ mod tests {
             ("[font]\nfamily = ' '", 2, "font.family"),
             ("theme = 'Nope'", 1, "Nope"),
             ("\nappearance = 'mac'", 2, "iterm2"),
+            ("close_button = 'hide'", 1, "background"),
             ("\n\ndefault_profile = 'zsh'", 3, "zsh"),
             ("# 한글 주석\nhotkey = 'ctrl+nokey'", 2, "nokey"),
             ("colour = 1", 1, "colour"),

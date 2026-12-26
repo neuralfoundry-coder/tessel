@@ -11,6 +11,7 @@ use crate::input::{self, KeyInput};
 /// Every command a user can bind to a key or pick from the command palette.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Action {
+    NewWindow,
     NewTab,
     /// Opens a tab with the n-th profile, counting from 1.
     NewTabWithProfile(u8),
@@ -68,6 +69,8 @@ pub enum Action {
     /// Closes the window and leaves its shells running.
     DetachWindow,
     CloseAllSessions,
+    /// Closes the window together with its shells.
+    Quit,
     OpenConfig,
 }
 
@@ -76,6 +79,7 @@ const MAX_TAB: u8 = 8;
 const MAX_PROFILE: u8 = 9;
 
 const SIMPLE_ACTIONS: &[(Action, &str, &str)] = &[
+    (Action::NewWindow, "new_window", "새 창"),
     (Action::NewTab, "new_tab", "새 탭"),
     (
         Action::ProfileMenu,
@@ -176,8 +180,9 @@ const SIMPLE_ACTIONS: &[(Action, &str, &str)] = &[
     (
         Action::CloseAllSessions,
         "close_all_sessions",
-        "모든 세션 종료",
+        "이 창의 모든 세션 종료",
     ),
+    (Action::Quit, "quit", "창과 세션 모두 종료"),
     (Action::OpenConfig, "open_config", "설정 파일 열기"),
 ];
 
@@ -393,9 +398,10 @@ pub fn parse_chord(spec: &str) -> Result<Chord, String> {
 
 /// Defaults follow Windows Terminal. The first chord of an action is shown in menus.
 ///
-/// Plain Ctrl+letter keys stay with the shell, except Ctrl+C (only with a selection)
-/// and Ctrl+V, as Windows users expect.
+/// Plain Ctrl+letter keys stay with the shell, except Ctrl+C (only with a selection),
+/// Ctrl+V and Ctrl+N, as Windows users expect.
 const DEFAULTS: &[(&str, Action)] = &[
+    ("ctrl+n", Action::NewWindow),
     ("ctrl+shift+t", Action::NewTab),
     ("ctrl+shift+space", Action::ProfileMenu),
     ("ctrl+shift+d", Action::DuplicateTab),
@@ -451,6 +457,7 @@ const DEFAULTS: &[(&str, Action)] = &[
 /// The iTerm2 shortcuts with Alt for Command, the key in the same place, and Ctrl+Alt
 /// for Command+Option. They come before [`DEFAULTS`], which stay where they do not clash.
 const ITERM2: &[(&str, Action)] = &[
+    ("alt+n", Action::NewWindow),
     ("alt+t", Action::NewTab),
     ("alt+o", Action::ProfileMenu),
     ("alt+w", Action::ClosePane),
@@ -499,7 +506,7 @@ const ITERM2: &[(&str, Action)] = &[
     ("alt+shift+a", Action::CopyBlockOutput),
     ("alt+enter", Action::ToggleFullscreen),
     ("alt+m", Action::Minimize),
-    ("alt+q", Action::DetachWindow),
+    ("alt+q", Action::Quit),
     ("alt+comma", Action::OpenConfig),
 ];
 
@@ -730,6 +737,7 @@ mod tests {
             match c {
                 'c' => assert!(action.unwrap().needs_selection()),
                 'v' => assert_eq!(action, Some(Action::Paste)),
+                'n' => assert_eq!(action, Some(Action::NewWindow)),
                 _ => assert_eq!(action, None, "ctrl+{c}"),
             }
             assert_eq!(keymap.lookup(&ch(&c.to_string()), ALT), None, "alt+{c}");

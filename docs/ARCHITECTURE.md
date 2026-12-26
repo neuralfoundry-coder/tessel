@@ -127,3 +127,11 @@ pub fn filter<'a>(query: &str, items: &'a [PaletteItem]) -> Vec<&'a PaletteItem>
 // hotkey.rs
 pub fn register(spec: &str, on_press: impl Fn() + Send + 'static) -> anyhow::Result<HotkeyGuard>; // error on conflict
 ```
+
+## Windows
+
+Each window is its own `tessel.exe` process; all of them share one session host
+(`crates/app/src/windows.rs`). `<state>/windows/<n>.json` holds the tabs and position of
+window `n`, and named events tell whether it is running or hidden. A plain start reopens
+files without a running window, or else opens a new one. Moving a tab only changes which
+file lists its sessions, so its shells never notice.

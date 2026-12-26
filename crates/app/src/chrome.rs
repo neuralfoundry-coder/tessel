@@ -23,6 +23,9 @@ pub enum Command {
     Palette(PaletteCommand),
     SelectTab(usize),
     CloseTab(usize),
+    MoveTab(usize, usize),
+    /// The tab was dragged off the tab bar.
+    DropTab(usize),
     SearchChanged,
     SearchStep(bool),
     CloseOverlay,
@@ -45,6 +48,7 @@ pub enum BlockAction {
 pub enum Confirm {
     Paste { session: SessionId, text: String },
     CloseAll { count: usize },
+    Quit { running: usize },
 }
 
 pub enum Overlay {
@@ -66,6 +70,8 @@ pub enum Overlay {
 }
 
 pub struct TabView {
+    /// Stays the same while the tab moves.
+    pub id: SessionId,
     pub title: String,
     pub badge: Option<BlockStatus>,
 }
@@ -224,8 +230,9 @@ fn tab_bar(ui: &mut egui::Ui, view: &View<'_>, out: &mut Output) {
     for (index, tab) in view.tabs.iter().enumerate() {
         let rect = egui::Rect::from_min_size(Pos2::new(x, 0.0), vec2(width, TAB_BAR));
         x += width;
-        let id = ui.scope_id().with(("tab", index));
-        let response = ui.interact(rect, id, Sense::click());
+        let id = ui.scope_id().with(("tab", tab.id));
+        let response = ui.interact(rect, id, Sense::click_and_drag());
+        drag_tab(ui, view, &response, bar, index, width, out);
         let active = index == view.active;
         let back = if active {
             rgb(theme.bg)
@@ -327,7 +334,7 @@ fn centered_text(painter: &egui::Painter, rect: egui::Rect, text: &str, size: f3
         .galley(Pos2::new(x, y), galley, color);
 }
 
-/// The iTerm2 window top: a macOS title bar, and a tab bar once there are two tabs.
+/// The iTerm2 window top: a macOS title bar and the tab bar.
 fn iterm_bars(ui: &mut egui::Ui, view: &View<'_>, out: &mut Output) {
     let theme = view.theme;
     let width = ui.ctx().content_rect().width();
@@ -359,7 +366,7 @@ fn iterm_bars(ui: &mut egui::Ui, view: &View<'_>, out: &mut Output) {
             out.commands.push(Command::DragWindow);
         }
     }
-    if view.tabs.len() < 2 {
+    if view.tabs.is_empty() {
         return;
     }
     let bar = egui::Rect::from_min_size(Pos2::new(0.0, y), vec2(width, ITERM_TABS));
@@ -375,8 +382,9 @@ fn iterm_bars(ui: &mut egui::Ui, view: &View<'_>, out: &mut Output) {
             Pos2::new(index as f32 * tab_width, y),
             vec2(tab_width, ITERM_TABS),
         );
-        let id = ui.scope_id().with(("tab", index));
-        let response = ui.interact(rect, id, Sense::click());
+        let id = ui.scope_id().with(("tab", tab.id));
+        let response = ui.interact(rect, id, Sense::click_and_drag());
+        drag_tab(ui, view, &response, bar, index, tab_width, out);
         let close = egui::Rect::from_center_size(
             Pos2::new(rect.left() + 14.0, rect.center().y),
             vec2(16.0, 16.0),
@@ -423,6 +431,53 @@ fn iterm_bars(ui: &mut egui::Ui, view: &View<'_>, out: &mut Output) {
         } else if response.clicked() {
             out.commands.push(Command::SelectTab(index));
         }
+    }
+}
+
+/// Dragging a tab moves it along the bar, or away from it.
+fn drag_tab(
+    ui: &egui::Ui,
+    view: &View<'_>,
+    response: &egui::Response,
+    bar: egui::Rect,
+    index: usize,
+    width: f32,
+    out: &mut Output,
+) {
+    if response.drag_started() && index != view.active {
+        out.commands.push(Command::SelectTab(index));
+    }
+    let Some(pointer) = ui.ctx().pointer_latest_pos() else {
+        return;
+    };
+    let away = !bar.expand2(vec2(0.0, 24.0)).contains(pointer);
+    if response.drag_stopped() && away {
+        out.commands.push(Command::DropTab(index));
+    } else if response.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        if !away {
+            let last = view.tabs.len() - 1;
+            let to = (((pointer.x - bar.left()) / width).max(0.0) as usize).min(last);
+            if to != index && index == view.active {
+                out.commands.push(Command::MoveTab(index, to));
+            }
+            return;
+        }
+        let layer = egui::LayerId::new(egui::Order::Tooltip, response.id);
+        let painter = ui.ctx().layer_painter(layer);
+        let ghost = egui::Rect::from_center_size(pointer + vec2(0.0, 14.0), vec2(230.0, 46.0));
+        let shade = |t: f32| blend(view.theme.bg, view.theme.fg, t);
+        painter.rect(
+            ghost,
+            8.0,
+            shade(0.2),
+            Stroke::new(1.0, shade(0.45)),
+            egui::StrokeKind::Inside,
+        );
+        let (title, hint) = ghost.split_top_bottom_at_fraction(0.55);
+        let inner = title.shrink2(vec2(10.0, 0.0));
+        centered_text(&painter, inner, &view.tabs[index].title, 12.5, shade(0.95));
+        centered_text(&painter, hint, "놓으면 새 창으로 분리", 10.5, shade(0.6));
     }
 }
 
@@ -1009,6 +1064,11 @@ fn show_confirm(ctx: &egui::Context, confirm: &Confirm, out: &mut Output) {
                     "실행 중인 셸 {count}개와 그 안의 프로그램이 종료됩니다."
                 ));
                 "모두 종료"
+            }
+            Confirm::Quit { running } => {
+                ui.heading("창을 닫을까요?");
+                ui.label(format!("실행 중인 명령 {running}개가 종료됩니다."));
+                "종료"
             }
         };
         ui.add_space(8.0);

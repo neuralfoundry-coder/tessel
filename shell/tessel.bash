@@ -166,6 +166,8 @@ if [[ $- == *i* && -z $__tessel_next ]]; then
     __tessel_install
     __tessel_macos
     __tessel_ubuntu_like
+    # Shift+Enter, which arrives as Alt+Enter, breaks the line instead of running it.
+    bind -m emacs '"\e\C-m": "\C-v\C-j"' 2>/dev/null
     # This prompt is already being prepared; join in.
     __tessel_restore_status
     __tessel_prompt_start

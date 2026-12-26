@@ -195,6 +195,11 @@ fn encode_named(key: NamedKey, mods: ModifiersState, modes: &Modes) -> Option<Ve
     };
 
     match key {
+        // Shift+Enter is a line break: sent as Alt+Enter, which shells and Claude Code
+        // understand. Full-screen programs such as vim would take the escape as a key.
+        NamedKey::Enter if mods == ModifiersState::SHIFT && !modes.alt_screen => {
+            Some(b"\x1b\r".to_vec())
+        }
         NamedKey::Enter => Some(with_alt(mods, b"\r")),
         NamedKey::Escape => Some(with_alt(mods, b"\x1b")),
         NamedKey::Backspace => {
@@ -587,6 +592,12 @@ mod tests {
         assert_eq!(named(NamedKey::PageUp, SHIFT, &m).unwrap(), "\x1b[5;2~");
         assert_eq!(named(NamedKey::Enter, NONE, &m).unwrap(), "\r");
         assert_eq!(named(NamedKey::Enter, ALT, &m).unwrap(), "\x1b\r");
+        assert_eq!(named(NamedKey::Enter, SHIFT, &m).unwrap(), "\x1b\r");
+        let full_screen = Modes {
+            alt_screen: true,
+            ..m
+        };
+        assert_eq!(named(NamedKey::Enter, SHIFT, &full_screen).unwrap(), "\r");
         assert_eq!(named(NamedKey::Tab, SHIFT, &m).unwrap(), "\x1b[Z");
         assert_eq!(named(NamedKey::Backspace, NONE, &m).unwrap(), "\x7f");
         assert_eq!(named(NamedKey::Backspace, CTRL, &m).unwrap(), "\x08");

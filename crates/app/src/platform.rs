@@ -1,23 +1,12 @@
 //! Small Win32 helpers for the UI process.
 
-use std::hash::{Hash, Hasher};
 use std::ptr::null;
 
-use anyhow::{Result, bail};
-use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, POINT, WAIT_OBJECT_0,
-};
+use windows_sys::Win32::Foundation::POINT;
 use windows_sys::Win32::Graphics::Gdi::{DISPLAY_DEVICEW, EnumDisplayDevicesW};
-use windows_sys::Win32::System::Threading::{
-    CreateEventW, INFINITE, SetEvent, WaitForSingleObject,
-};
-use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, GetCursorPos, MB_ICONERROR, MB_OK, MessageBoxW,
-};
+use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorPos, MB_ICONERROR, MB_OK, MessageBoxW};
 
-const ASFW_ANY: u32 = u32::MAX;
-
-fn wide(text: &str) -> Vec<u16> {
+pub fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
 }
 
@@ -60,50 +49,4 @@ pub fn display_adapter(display: &str) -> Option<String> {
         }
     }
     None
-}
-
-/// Keeps this process registered as the running UI.
-pub struct Instance(HANDLE);
-
-impl Drop for Instance {
-    fn drop(&mut self) {
-        // SAFETY: the handle is owned by this value. The waiting thread has its own
-        // copy of the value only for the lifetime of the process.
-        unsafe { CloseHandle(self.0) };
-    }
-}
-
-/// Returns `None` after waking the UI that is already running.
-pub fn single_instance(on_show: impl Fn() + Send + 'static) -> Result<Option<Instance>> {
-    // The pipe name is unique per user and per test environment, so hash it into the
-    // event name to keep isolated runs apart.
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    protocol::pipe_name()?.hash(&mut hasher);
-    let name = wide(&format!("Local\\TesselUi-{:016x}", hasher.finish()));
-    // SAFETY: the name is NUL-terminated and default security is requested.
-    let (event, existed) = unsafe {
-        let event = CreateEventW(null(), 0, 0, name.as_ptr());
-        (event, GetLastError() == ERROR_ALREADY_EXISTS)
-    };
-    if event.is_null() {
-        bail!("다른 Tessel 창과의 통신을 준비하지 못했습니다.");
-    }
-    if existed {
-        // SAFETY: `event` is a valid event handle that we close exactly once.
-        unsafe {
-            AllowSetForegroundWindow(ASFW_ANY);
-            SetEvent(event);
-            CloseHandle(event);
-        }
-        return Ok(None);
-    }
-    let raw = event as usize;
-    std::thread::spawn(move || {
-        // SAFETY: the handle stays open until the process is about to exit; after it
-        // is closed the wait fails and the loop ends.
-        while unsafe { WaitForSingleObject(raw as HANDLE, INFINITE) } == WAIT_OBJECT_0 {
-            on_show();
-        }
-    });
-    Ok(Some(Instance(event)))
 }

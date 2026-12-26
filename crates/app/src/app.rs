@@ -11,12 +11,11 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result};
 use protocol::{Client, ClientMsg, HostMsg, PROTOCOL_VERSION, SessionId, SessionInfo, SpawnSpec};
 use render::{FontConfig, PaneView, Rect, Theme};
-use serde::{Deserialize, Serialize};
 use term_core::{
     BlockStatus, Cursor, CursorShape, Event, Frame, Scroll, SelectionKind, Size, Terminal,
     ViewPoint,
 };
-use tessel_app::config::{self, Config, Profile, Style};
+use tessel_app::config::{self, CloseButton, Config, Profile, Style};
 use tessel_app::hotkey::{self, HotkeyGuard};
 use tessel_app::input::{self, KeyInput, MouseButton, MouseInput};
 use tessel_app::keymap::{Action, Keymap};
@@ -30,6 +29,7 @@ use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::platform::windows::{
     CornerPreference, IconExtWindows, WindowAttributesExtWindows, WindowExtWindows,
 };
+use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::{CursorIcon, Fullscreen, Icon, ResizeDirection, Window, WindowId, WindowLevel};
 
 use crate::chrome::{
@@ -37,6 +37,7 @@ use crate::chrome::{
 };
 use crate::gfx::{Gfx, Painted};
 use crate::platform;
+use crate::windows::{self, Dropped, Placement, Saved, Slot, Tab};
 
 /// Messages buffered before the pipe reader blocks and pushes back on the host.
 /// Each can hold 128 KB. Enough for the shell to keep running while a frame waits for
@@ -96,29 +97,6 @@ impl Session {
     }
 }
 
-#[derive(Serialize, Deserialize)]
-struct Tab {
-    tree: PaneTree,
-    focus: SessionId,
-    #[serde(default)]
-    zoomed: bool,
-}
-
-#[derive(Serialize, Deserialize)]
-struct SavedLayout {
-    tabs: Vec<Tab>,
-    active: usize,
-}
-
-#[derive(Clone, Copy, Serialize, Deserialize)]
-struct Placement {
-    x: i32,
-    y: i32,
-    width: u32,
-    height: u32,
-    maximized: bool,
-}
-
 enum Pending {
     Tab,
     Split {
@@ -159,6 +137,7 @@ struct Pane {
 
 pub struct App {
     proxy: EventLoopProxy<UserEvent>,
+    slot: Slot,
     config: Config,
     theme: Theme,
     keymap: Keymap,
@@ -203,7 +182,7 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(proxy: EventLoopProxy<UserEvent>) -> Self {
+    pub fn new(proxy: EventLoopProxy<UserEvent>, slot: Slot) -> Self {
         let mut toasts = Vec::new();
         let config = Config::load().unwrap_or_else(|error| {
             toasts.push((
@@ -226,6 +205,7 @@ impl App {
         }
         let mut app = Self {
             proxy,
+            slot,
             theme: config.theme(),
             config,
             keymap,
@@ -272,7 +252,7 @@ impl App {
             last_input: Instant::now(),
             repaint_at: None,
         };
-        app.register_hotkey();
+        app.register_hotkey(true);
         app
     }
 
@@ -289,7 +269,8 @@ impl App {
         }
     }
 
-    fn register_hotkey(&mut self) {
+    /// Only one window can own the hotkey; the others try again when they get the focus.
+    fn register_hotkey(&mut self, report: bool) {
         // The old registration must go first or the same key reports a conflict.
         self.hotkey = None;
         if self.config.hotkey.is_empty() {
@@ -300,7 +281,10 @@ impl App {
             let _ = proxy.send_event(UserEvent::Hotkey);
         }) {
             Ok(guard) => self.hotkey = Some(guard),
-            Err(error) => self.toast(format!("{error:#}")),
+            Err(error) if report && !windows::others_running(self.slot.number) => {
+                self.toast(format!("{error:#}"));
+            }
+            Err(_) => {}
         }
     }
 
@@ -523,12 +507,21 @@ impl App {
         let (Some(list), Some(json)) = (&self.listed, &self.saved_layout) else {
             return;
         };
-        let list = list.clone();
-        let saved: Option<SavedLayout> = json
-            .as_deref()
-            .and_then(|json| serde_json::from_str(json).ok());
+        let number = self.slot.number;
+        let claimed = windows::claimed_by_others(number);
+        // The other windows know better what to do with sessions that no file mentions.
+        let alone = !windows::others_running(number);
+        let mut list = list.clone();
+        list.retain(|info| !claimed.contains(&info.id));
+        let mut saved = windows::load(number).unwrap_or_default();
+        if saved.tabs.is_empty() && alone {
+            // Versions with a single window kept the layout in the host.
+            let old = json.as_deref().and_then(|j| serde_json::from_str(j).ok());
+            saved = old.unwrap_or(saved);
+        }
         self.ready = true;
-        let (mut tabs, active) = saved.map_or((Vec::new(), 0), |s| (s.tabs, s.active));
+        let (mut tabs, active) = (saved.tabs, saved.active);
+        let had_tabs = !tabs.is_empty();
 
         for tab in &mut tabs {
             for id in tab.tree.sessions() {
@@ -548,7 +541,7 @@ impl App {
         });
         // Sessions missing from the layout still get a tab, so none is ever lost.
         for info in &list {
-            if info.alive && !tabs.iter().any(|t| t.tree.contains(info.id)) {
+            if alone && info.alive && !tabs.iter().any(|t| t.tree.contains(info.id)) {
                 tabs.push(Tab {
                     tree: PaneTree::new(info.id),
                     focus: info.id,
@@ -560,7 +553,9 @@ impl App {
         self.active = active.min(self.tabs.len().saturating_sub(1));
         for info in list {
             if !self.tabs.iter().any(|t| t.tree.contains(info.id)) {
-                self.send(ClientMsg::Close { id: info.id });
+                if alone {
+                    self.send(ClientMsg::Close { id: info.id });
+                }
             } else if info.alive {
                 self.add_session(info);
             } else {
@@ -570,10 +565,127 @@ impl App {
                 self.create(spec, Pending::Restore { old: info.id });
             }
         }
-        if self.tabs.is_empty() {
+        self.layout_dirty = true;
+        self.receive_tabs();
+        // A window whose sessions are all gone closes again, unless it is the only one.
+        if self.tabs.is_empty() && (alone || !had_tabs) {
             self.new_tab(None);
         }
         self.redraw();
+    }
+
+    /// Adds tabs that were dropped on this window.
+    fn receive_tabs(&mut self) {
+        if !self.ready {
+            return;
+        }
+        for Dropped { tab, sessions } in windows::receive_tabs(self.slot.number) {
+            self.tabs.push(tab);
+            self.active = self.tabs.len() - 1;
+            self.layout_dirty = true;
+            for info in sessions {
+                self.add_session(info);
+            }
+        }
+    }
+
+    /// Moves a tab to the window under the mouse, or to a new one. Its shells keep
+    /// running, because they belong to the host.
+    fn move_tab_out(&mut self, index: usize) {
+        let Some((x, y)) = platform::cursor_position() else {
+            return;
+        };
+        let target = windows::drop_target(x, y).filter(|n| *n != self.slot.number);
+        // Alone in its window, a tab can only join another one.
+        if index >= self.tabs.len() || target.is_none() && self.tabs.len() < 2 {
+            return;
+        }
+        let tab = self.tabs.remove(index);
+        let ids = tab.tree.sessions();
+        let infos = |app: &Self| {
+            let sessions = ids.iter().filter_map(|id| app.sessions.get(id));
+            sessions.map(|s| s.info.clone()).collect()
+        };
+        let (result, tab) = if let Some(number) = target {
+            let sessions = infos(self);
+            let dropped = Dropped { tab, sessions };
+            (windows::send_tab(number, &dropped), dropped.tab)
+        } else {
+            let scale = self.scale();
+            let placement = self.placement().map(|p| Placement {
+                x: x - (120.0 * scale) as i32,
+                y: y - (chrome::TITLE_BAR * 1.5 * scale) as i32,
+                maximized: false,
+                ..p
+            });
+            let mut saved = Saved {
+                placement,
+                tabs: vec![tab],
+                active: 0,
+            };
+            (windows::open(&saved), saved.tabs.remove(0))
+        };
+        if let Err(error) = result {
+            self.tabs.insert(index, tab);
+            self.toast(format!("탭을 옮기지 못했습니다: {error:#}"));
+            return;
+        }
+        for id in ids {
+            self.sessions.remove(&id);
+            self.send(ClientMsg::Detach { id });
+        }
+        if self.active > index || self.active >= self.tabs.len() {
+            self.active = self.active.saturating_sub(1);
+        }
+        self.layout_dirty = true;
+        self.redraw();
+    }
+
+    fn new_window(&mut self) {
+        let offset = (30.0 * self.scale()) as i32;
+        let placement = self
+            .placement()
+            .filter(|p| !p.maximized)
+            .map(|p| Placement {
+                x: p.x + offset,
+                y: p.y + offset,
+                ..p
+            });
+        let saved = Saved {
+            placement,
+            ..Saved::default()
+        };
+        if let Err(error) = windows::open(&saved) {
+            self.toast(format!("{error:#}"));
+        }
+    }
+
+    /// Closes the window and its shells, asking first if a command is running.
+    fn quit_all(&mut self, event_loop: &ActiveEventLoop) {
+        let is_running = |s: &&Session| {
+            let last = s.term.blocks().last().map(|b| b.status);
+            !s.exited && last == Some(BlockStatus::Running)
+        };
+        let running = self.sessions.values().filter(is_running).count();
+        if running > 0 {
+            self.close_overlay();
+            self.overlay = Overlay::Confirm(Confirm::Quit { running });
+            self.redraw();
+        } else {
+            self.close_sessions();
+            self.quit(event_loop);
+        }
+    }
+
+    fn close_sessions(&mut self) {
+        for tab in std::mem::take(&mut self.tabs) {
+            for id in tab.tree.sessions() {
+                self.send(ClientMsg::Close { id });
+            }
+        }
+        self.sessions.clear();
+        self.active = 0;
+        self.layout_dirty = true;
     }
 
     fn create(&mut self, spec: SpawnSpec, pending: Pending) {
@@ -813,12 +925,7 @@ impl App {
         } else {
             0.0
         };
-        let tabs = if self.tabs.len() > 1 {
-            chrome::ITERM_TABS
-        } else {
-            0.0
-        };
-        title + tabs
+        title + chrome::ITERM_TABS
     }
 
     /// The window edge under the mouse, for windows without a system frame.
@@ -920,6 +1027,8 @@ impl App {
     fn run(&mut self, action: Action, event_loop: &ActiveEventLoop) {
         let count = self.tabs.len();
         match action {
+            Action::NewWindow => self.new_window(),
+            Action::Quit => self.quit_all(event_loop),
             Action::NewTab => self.new_tab(None),
             Action::NewTabWithProfile(n) => {
                 let index = usize::from(n).saturating_sub(1);
@@ -1376,6 +1485,15 @@ impl App {
             }
             Command::SelectTab(index) => self.select_tab(index),
             Command::CloseTab(index) => self.close_tab(index),
+            Command::MoveTab(from, to) => {
+                if from.max(to) < self.tabs.len() {
+                    let tab = self.tabs.remove(from);
+                    self.tabs.insert(to, tab);
+                    self.active = to;
+                    self.layout_dirty = true;
+                }
+            }
+            Command::DropTab(index) => self.move_tab_out(index),
             Command::ClosePane(id) => self.close_pane(id),
             Command::Block(id, block, action) if self.edge_at().is_none() => {
                 self.set_focus(id);
@@ -1406,10 +1524,11 @@ impl App {
                         self.paste_text(session, &text);
                     }
                     Overlay::Confirm(Confirm::CloseAll { .. }) => {
-                        self.send(ClientMsg::CloseAll);
-                        self.sessions.clear();
-                        self.tabs.clear();
-                        self.layout_dirty = true;
+                        self.close_sessions();
+                    }
+                    Overlay::Confirm(Confirm::Quit { .. }) => {
+                        self.close_sessions();
+                        self.quit(event_loop);
                     }
                     _ => {}
                 }
@@ -1466,7 +1585,7 @@ impl App {
             self.apply_frame();
         }
         if old.hotkey != self.config.hotkey {
-            self.register_hotkey();
+            self.register_hotkey(true);
         }
         if old.persist_output != self.config.persist_output {
             let enabled = self.config.persist_output;
@@ -1502,14 +1621,13 @@ impl App {
 
     /// The close button.
     fn close_window(&mut self, event_loop: &ActiveEventLoop) {
-        // Stay in the background so that the hotkey can bring it back.
-        if self.hotkey.is_some() && !self.tabs.is_empty() {
-            if let Some(placement) = self.placement() {
-                save_placement(placement);
+        match self.config.close_button {
+            CloseButton::Background if !self.tabs.is_empty() => {
+                self.layout_dirty = true;
+                self.save_layout();
+                self.set_visible(false);
             }
-            self.set_visible(false);
-        } else {
-            self.quit(event_loop);
+            _ => self.quit_all(event_loop),
         }
     }
 
@@ -1521,7 +1639,10 @@ impl App {
             .with_taskbar_icon(icon(256))
             .with_decorations(!self.iterm())
             .with_min_inner_size(PhysicalSize::new(320, 200));
-        let placement = load_placement().filter(|p| {
+        let number = self.slot.number;
+        let own = windows::load(number).and_then(|saved| saved.placement);
+        let last = || load_placement().filter(|_| !windows::others_running(number));
+        let placement = own.or_else(last).filter(|p| {
             // Ignore a position on a monitor that is no longer connected.
             event_loop.available_monitors().any(|m| {
                 let (pos, size) = (m.position(), m.size());
@@ -1539,6 +1660,11 @@ impl App {
         };
         let window = Arc::new(event_loop.create_window(attributes)?);
         self.window = Some(window.clone());
+        if let Ok(handle) = window.window_handle()
+            && let RawWindowHandle::Win32(handle) = handle.as_raw()
+        {
+            self.slot.label(handle.hwnd.get() as _);
+        }
         self.apply_frame();
         let gfx = Gfx::new(window.clone(), &self.font())?;
         self.new_egui(&window, gfx.max_texture_side());
@@ -1605,6 +1731,7 @@ impl App {
 
     fn set_visible(&mut self, visible: bool) {
         self.visible = visible;
+        self.slot.set_hidden(!visible);
         if let Some(window) = self.window.clone() {
             window.set_visible(visible);
             if visible {
@@ -1673,20 +1800,28 @@ impl App {
         if !std::mem::take(&mut self.layout_dirty) || !self.ready {
             return;
         }
-        let saved = SavedLayout {
+        let saved = Saved {
+            placement: self.placement(),
             tabs: std::mem::take(&mut self.tabs),
             active: self.active,
         };
-        let json = serde_json::to_string(&saved);
+        let result = windows::save(self.slot.number, &saved);
         self.tabs = saved.tabs;
-        if let Ok(json) = json {
-            self.send(ClientMsg::SetLayout { json });
+        if let Err(error) = result {
+            self.toast(format!("창 정보를 저장하지 못했습니다: {error:#}"));
         }
     }
 
-    /// Ends the UI only; the shells keep running in the host.
+    /// Ends the UI only; the shells keep running in the host and the window comes back
+    /// with the next start. Without any tab left it is gone for good.
     fn quit(&mut self, event_loop: &ActiveEventLoop) {
-        self.save_layout();
+        if self.ready && self.tabs.is_empty() {
+            self.layout_dirty = false;
+            windows::remove(self.slot.number);
+        } else {
+            self.layout_dirty = true;
+            self.save_layout();
+        }
         if let Some(placement) = self.placement() {
             save_placement(placement);
         }
@@ -1768,7 +1903,7 @@ impl App {
         let raw = state.take_egui_input(&window);
 
         let cell = self.cell();
-        let edge = self.edge_at();
+        let edge = self.edge_at().filter(|_| self.egui.dragged_id().is_none());
         let title = self.title_bar().then(|| {
             let Some(tab) = self.tabs.get(self.active) else {
                 return "Tessel".to_owned();
@@ -1783,6 +1918,7 @@ impl App {
             .enumerate()
             .map(|(index, tab)| {
                 TabView {
+                id: tab.tree.sessions()[0],
                 title: self.tab_title(tab),
                 badge: (index != self.active)
                     .then(|| self.sessions.get(&tab.focus))
@@ -2292,7 +2428,10 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Connected(..) => {}
             UserEvent::Config(result) => self.on_config(result),
             UserEvent::Hotkey => self.toggle_dropdown(),
-            UserEvent::Show => self.show_normal(),
+            UserEvent::Show => {
+                self.receive_tabs();
+                self.show_normal();
+            }
         }
     }
 
@@ -2334,6 +2473,9 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::CloseRequested => self.close_window(event_loop),
             WindowEvent::Focused(focused) => {
                 self.focused = focused;
+                if focused && self.hotkey.is_none() {
+                    self.register_hotkey(false);
+                }
                 self.last_input = Instant::now();
                 if let Some(id) = self.focused_id() {
                     self.report_focus(id, focused);
