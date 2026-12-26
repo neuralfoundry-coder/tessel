@@ -27,8 +27,10 @@ use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, Ime, MouseScrollDelta, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
-use winit::platform::windows::{CornerPreference, WindowExtWindows};
-use winit::window::{CursorIcon, Fullscreen, ResizeDirection, Window, WindowId, WindowLevel};
+use winit::platform::windows::{
+    CornerPreference, IconExtWindows, WindowAttributesExtWindows, WindowExtWindows,
+};
+use winit::window::{CursorIcon, Fullscreen, Icon, ResizeDirection, Window, WindowId, WindowLevel};
 
 use crate::chrome::{
     self, BlockAction, BlockNote, Command, Confirm, Overlay, PaneChrome, TabView, View,
@@ -1515,6 +1517,8 @@ impl App {
         let mut attributes = Window::default_attributes()
             .with_title("Tessel")
             .with_visible(false)
+            .with_window_icon(icon(32))
+            .with_taskbar_icon(icon(256))
             .with_decorations(!self.iterm())
             .with_min_inner_size(PhysicalSize::new(320, 200));
         let placement = load_placement().filter(|p| {
@@ -2410,6 +2414,11 @@ impl ApplicationHandler<UserEvent> for App {
             _ => ControlFlow::Wait,
         });
     }
+}
+
+/// The icon that build.rs puts into the executable.
+fn icon(size: u32) -> Option<Icon> {
+    Icon::from_resource(1, Some(PhysicalSize::new(size, size))).ok()
 }
 
 fn copy_rect(r: &Rect) -> Rect {

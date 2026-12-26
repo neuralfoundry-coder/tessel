@@ -4,6 +4,9 @@ Windows용 GPU 터미널입니다. 창을 닫거나 앱이 비정상 종료돼�
 
 ## 설치와 업데이트
 
+`dist\Tessel-Setup-<버전>.exe`를 실행하면 됩니다. 설치 파일은 `tools\make-installer.ps1`로 만듭니다 (Inno Setup 6 필요).
+제거는 Windows 설정의 설치된 앱에서 합니다. 개발 중에는 아래 스크립트로 바로 설치할 수도 있습니다.
+
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\install.ps1
 ```
@@ -90,6 +93,8 @@ Mac의 Command는 Alt, Command+Option은 Ctrl+Alt로 바꿔 누릅니다.
 - **셸 통합**: PowerShell과 bash에서 모든 블록 기능이 동작합니다. cmd는 프롬프트와 작업 폴더만 인식합니다.
 
 ## 개발
+
+아이콘 원본은 `assets\tessel.svg`이고, 16~32px는 `tessel-small.svg`를 씁니다. 고친 뒤 `tools\make-icon.ps1`을 실행하세요.
 
 구조와 크레이트 간 계약은 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)에 있습니다.
 

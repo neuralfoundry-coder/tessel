@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="Tessel">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2B3450"/>
+      <stop offset="1" stop-color="#0E111B"/>
+    </linearGradient>
+    <linearGradient id="mark" x1="0" y1="48" x2="0" y2="208" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#6FF0D2"/>
+      <stop offset="0.5" stop-color="#4FA8FF"/>
+      <stop offset="1" stop-color="#8F6BFF"/>
+    </linearGradient>
+  </defs>
+  <rect width="256" height="256" rx="56" fill="url(#bg)"/>
+  <path d="M56 64 L120 128 L56 192" fill="none" stroke="url(#mark)" stroke-width="40" stroke-linejoin="miter"/>
+  <rect x="136" y="176" width="80" height="32" fill="#FFC44D"/>
+</svg>
