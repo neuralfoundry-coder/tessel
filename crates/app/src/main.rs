@@ -3,10 +3,12 @@
 mod app;
 mod chrome;
 mod gfx;
+mod keys;
 mod platform;
+mod settings;
 mod windows;
 
-use winit::event_loop::EventLoop;
+use winit::event_loop::{DeviceEvents, EventLoop};
 
 fn main() {
     if let Err(error) = run() {
@@ -25,6 +27,9 @@ fn run() -> anyhow::Result<()> {
         return Ok(());
     };
     let event_loop = EventLoop::<app::UserEvent>::with_user_event().build()?;
+    // Windows does not call a keyboard hook, see `keys.rs`, while a window of a process that
+    // also receives raw input has the focus. Nothing here needs raw input.
+    event_loop.listen_device_events(DeviceEvents::Never);
     let proxy = event_loop.create_proxy();
     let show = proxy.clone();
     let Some(slot) = windows::Slot::take(number, move || {

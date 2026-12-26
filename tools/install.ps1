@@ -8,6 +8,8 @@ $dest = Join-Path $env:LOCALAPPDATA 'Programs\Tessel'
 if (-not $SkipBuild) {
     $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
     $env:CARGO_TARGET_DIR = $TargetDir
+    # Cargo looks for .cargo\config.toml from the current folder.
+    Set-Location $root
     & cargo build --release --manifest-path "$root\Cargo.toml" -p app -p host
     if ($LASTEXITCODE -ne 0) { throw 'build failed' }
 }

@@ -94,16 +94,44 @@ pub fn integrate(argv: &[String], env: impl Fn(&str) -> Option<String>) -> Injec
     }
 }
 
+fn is_wsl(argv: &[String]) -> bool {
+    argv.first().is_some_and(|program| {
+        let stem = Path::new(program).file_stem();
+        stem.is_some_and(|s| s.eq_ignore_ascii_case("wsl"))
+    })
+}
+
+/// WSL hides Windows variables from Linux unless `WSLENV` names them. Returns its new
+/// value, or `None` if this is not WSL.
+pub fn wsl_export<'a>(
+    argv: &[String],
+    names: impl Iterator<Item = &'a str>,
+    current: Option<String>,
+) -> Option<String> {
+    if !is_wsl(argv) {
+        return None;
+    }
+    let mut list: Vec<String> = current
+        .iter()
+        .flat_map(|v| v.split(':'))
+        .filter(|v| !v.is_empty())
+        .map(String::from)
+        .collect();
+    for name in names.filter(|n| *n != "WSLENV") {
+        let listed = |entry: &String| entry.split('/').next() == Some(name);
+        if !list.iter().any(listed) {
+            list.push(format!("{name}/u"));
+        }
+    }
+    Some(list.join(":"))
+}
+
 /// Starts WSL in the Linux home directory rather than in the Windows one, unless the
 /// launch says where to start.
 pub fn wsl_home(argv: &[String]) -> Vec<String> {
-    let is_wsl = argv.first().is_some_and(|program| {
-        let stem = Path::new(program).file_stem();
-        stem.is_some_and(|s| s.eq_ignore_ascii_case("wsl"))
-    });
     // Anything beyond the choice of distribution and user may be a command line.
     let options = ["-d", "--distribution", "--distribution-id", "-u", "--user"];
-    if is_wsl && options_only(&argv[1..], &[], &options) {
+    if is_wsl(argv) && options_only(&argv[1..], &[], &options) {
         vec!["--cd".into(), "~".into()]
     } else {
         Vec::new()
@@ -221,6 +249,17 @@ mod tests {
         ] {
             assert_eq!(inject(argv), Injection::default(), "{argv:?}");
         }
+    }
+
+    #[test]
+    fn wsl_gets_the_variables() {
+        let argv = ["wsl.exe".to_string()];
+        let export = |current: Option<&str>| {
+            wsl_export(&argv, ["A", "B"].into_iter(), current.map(String::from))
+        };
+        assert_eq!(export(None).unwrap(), "A/u:B/u");
+        assert_eq!(export(Some("X/p:B/w")).unwrap(), "X/p:B/w:A/u");
+        assert_eq!(wsl_export(&["bash".into()], ["A"].into_iter(), None), None);
     }
 
     #[test]

@@ -36,7 +36,9 @@ use crate::chrome::{
     self, BlockAction, BlockNote, Command, Confirm, Overlay, PaneChrome, TabView, View,
 };
 use crate::gfx::{Gfx, Painted};
+use crate::keys::{self, Clipboard};
 use crate::platform;
+use crate::settings::Settings;
 use crate::windows::{self, Dropped, Placement, Saved, Slot, Tab};
 
 /// Messages buffered before the pipe reader blocks and pushes back on the host.
@@ -61,6 +63,8 @@ pub enum UserEvent {
     Config(Result<Config>),
     Hotkey,
     Show,
+    /// Win+C or Win+V.
+    Clipboard(Clipboard),
 }
 
 struct Session {
@@ -144,6 +148,7 @@ pub struct App {
     font_delta: f32,
     _watcher: Option<config::Watcher>,
     hotkey: Option<HotkeyGuard>,
+    keys: Option<keys::Guard>,
 
     window: Option<Arc<Window>>,
     gfx: Option<Gfx>,
@@ -212,6 +217,7 @@ impl App {
             font_delta: 0.0,
             _watcher: watcher.ok(),
             hotkey: None,
+            keys: None,
             window: None,
             gfx: None,
             egui: egui::Context::default(),
@@ -286,6 +292,43 @@ impl App {
             }
             Err(_) => {}
         }
+    }
+
+    /// The hook exists only while it is wanted, so other programs never pay for it.
+    fn update_keys(&mut self) {
+        let options = keys::Options {
+            capslock_hangul: self.config.capslock_hangul,
+            win_copy_paste: self.config.win_copy_paste,
+        };
+        let wanted = self.focused && (options.capslock_hangul || options.win_copy_paste);
+        if wanted && self.keys.as_ref().is_some_and(|k| k.options == options) {
+            return;
+        }
+        // The old hook must be gone before a new one shares its state.
+        self.keys = None;
+        if wanted {
+            let proxy = self.proxy.clone();
+            self.keys = keys::Guard::new(options, move |command| {
+                let _ = proxy.send_event(UserEvent::Clipboard(command));
+            });
+        }
+    }
+
+    fn on_clipboard_key(&mut self, command: Clipboard) {
+        if matches!(self.overlay, Overlay::None) {
+            match command {
+                Clipboard::Copy => self.copy_selection(),
+                Clipboard::Paste => self.paste(),
+            }
+        } else if let Some(state) = &mut self.egui_state {
+            // Text fields belong to egui.
+            let event = match command {
+                Clipboard::Copy => Some(egui::Event::Copy),
+                Clipboard::Paste => state.clipboard_text().map(egui::Event::Paste),
+            };
+            state.egui_input_mut().events.extend(event);
+        }
+        self.redraw();
     }
 
     // ---- host connection ----
@@ -1140,6 +1183,17 @@ impl App {
                 self.close_overlay();
                 self.overlay = Overlay::Confirm(Confirm::CloseAll { count });
             }
+            Action::Settings => {
+                let open = matches!(self.overlay, Overlay::Settings(_));
+                self.close_overlay();
+                if !open {
+                    let vars = protocol::vars::load().unwrap_or_else(|error| {
+                        self.toast(format!("저장된 환경 변수를 읽지 못했습니다: {error:#}"));
+                        Vec::new()
+                    });
+                    self.overlay = Overlay::Settings(Settings::new(vars));
+                }
+            }
             Action::OpenConfig => {
                 let opened = config::config_path().and_then(|path| {
                     std::process::Command::new("notepad.exe")
@@ -1494,6 +1548,15 @@ impl App {
                 }
             }
             Command::DropTab(index) => self.move_tab_out(index),
+            Command::Set(key, value) => {
+                if let Err(error) = config::set(key, value) {
+                    self.toast(format!("설정을 바꾸지 못했습니다: {error:#}"));
+                }
+            }
+            Command::SaveVars(vars) => match protocol::vars::save(&vars) {
+                Ok(()) => self.toast("환경 변수를 저장했습니다. 새로 여는 탭부터 적용됩니다."),
+                Err(error) => self.toast(format!("환경 변수를 저장하지 못했습니다: {error:#}")),
+            },
             Command::ClosePane(id) => self.close_pane(id),
             Command::Block(id, block, action) if self.edge_at().is_none() => {
                 self.set_focus(id);
@@ -1587,6 +1650,7 @@ impl App {
         if old.hotkey != self.config.hotkey {
             self.register_hotkey(true);
         }
+        self.update_keys();
         if old.persist_output != self.config.persist_output {
             let enabled = self.config.persist_output;
             self.send(ClientMsg::SetPersistOutput { enabled });
@@ -1943,6 +2007,7 @@ impl App {
             .collect();
         let view = View {
             theme: &self.theme,
+            config: &self.config,
             style: self.config.appearance,
             title,
             window_focused: self.focused,
@@ -2128,7 +2193,11 @@ impl App {
         let action = self.keymap.lookup_input(&key, self.mods)?;
         let allowed = matches!(
             action,
-            Action::CommandPalette | Action::Search | Action::SearchNext | Action::SearchPrev
+            Action::CommandPalette
+                | Action::Settings
+                | Action::Search
+                | Action::SearchNext
+                | Action::SearchPrev
         );
         (key.pressed && allowed).then_some(action)
     }
@@ -2159,7 +2228,7 @@ impl App {
 
     fn over_overlay(&self) -> bool {
         let point = egui::pos2(self.mouse.x, self.mouse.y) / self.scale();
-        matches!(self.overlay, Overlay::Confirm(_))
+        matches!(self.overlay, Overlay::Confirm(_) | Overlay::Settings(_))
             || self.overlay_rect.is_some_and(|r| r.contains(point))
     }
 
@@ -2428,6 +2497,7 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Connected(..) => {}
             UserEvent::Config(result) => self.on_config(result),
             UserEvent::Hotkey => self.toggle_dropdown(),
+            UserEvent::Clipboard(command) => self.on_clipboard_key(command),
             UserEvent::Show => {
                 self.receive_tabs();
                 self.show_normal();
@@ -2473,6 +2543,7 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::CloseRequested => self.close_window(event_loop),
             WindowEvent::Focused(focused) => {
                 self.focused = focused;
+                self.update_keys();
                 if focused && self.hotkey.is_none() {
                     self.register_hotkey(false);
                 }

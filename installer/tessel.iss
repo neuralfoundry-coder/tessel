@@ -35,6 +35,7 @@ RestartApplications=no
 Name: "ko"; MessagesFile: "compiler:Languages\Korean.isl"
 
 [Tasks]
+Name: "linux"; Description: "Ubuntu와 개발 도구 자동 설치 (관리자 승인과 재부팅이 필요할 수 있음)"
 Name: "desktopicon"; Description: "바탕 화면에 바로가기 만들기"; Flags: unchecked
 
 [InstallDelete]
@@ -47,13 +48,19 @@ Source: "{#Root}\third_party\conpty\conpty.dll"; DestDir: "{app}"; Flags: ignore
 Source: "{#Root}\third_party\conpty\OpenConsole.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Root}\third_party\conpty\LICENSE"; DestDir: "{app}"; DestName: "ConPTY-LICENSE.txt"; Flags: ignoreversion
 Source: "{#Root}\tools\setup-linux.ps1"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Root}\installer\packages.txt"; DestDir: "{app}"; Flags: ignoreversion
+; Existing settings are never replaced or removed.
+Source: "{#Root}\installer\config.toml"; DestDir: "{userappdata}\tessel"; Flags: onlyifdoesntexist uninsneveruninstall
+Source: "{#Root}\third_party\cascadia\LICENSE"; DestDir: "{app}"; DestName: "CascadiaMono-LICENSE.txt"; Flags: ignoreversion
+Source: "{#Root}\third_party\cascadia\CascadiaMono.ttf"; DestDir: "{autofonts}"; FontInstall: "Cascadia Mono"; Flags: onlyifdoesntexist uninsneveruninstall; Check: FontIsMissing
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\tessel.exe"; WorkingDir: "{%USERPROFILE}"
-Name: "{autoprograms}\{#AppName} Linux 설정"; Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoExit -ExecutionPolicy Bypass -File ""{app}\setup-linux.ps1"""; IconFilename: "{app}\tessel.exe"; WorkingDir: "{%USERPROFILE}"
+Name: "{autoprograms}\{#AppName} Linux 설정"; Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\setup-linux.ps1"""; IconFilename: "{app}\tessel.exe"; WorkingDir: "{%USERPROFILE}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\tessel.exe"; WorkingDir: "{%USERPROFILE}"; Tasks: desktopicon
 
 [Run]
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\setup-linux.ps1"""; WorkingDir: "{%USERPROFILE}"; Flags: nowait; Tasks: linux
 Filename: "{app}\tessel.exe"; Description: "{#AppName} 실행"; WorkingDir: "{%USERPROFILE}"; Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]
@@ -61,6 +68,11 @@ Type: files; Name: "{app}\*.old-*"
 Type: dirifempty; Name: "{app}"
 
 [Code]
+function FontIsMissing(): Boolean;
+begin
+  Result := not FileExists(ExpandConstant('{win}\Fonts\CascadiaMono.ttf'));
+end;
+
 { Stops programs by full path, so that other copies of Tessel are left alone. }
 procedure StopPrograms(Names: String);
 var

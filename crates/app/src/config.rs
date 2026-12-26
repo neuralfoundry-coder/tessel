@@ -72,6 +72,10 @@ pub struct Config {
     pub hotkey: String,
     pub persist_output: bool,
     pub copy_on_select: bool,
+    /// Caps Lock switches between Hangul and English while a window has the focus.
+    pub capslock_hangul: bool,
+    /// Win+C and Win+V copy and paste while a window has the focus.
+    pub win_copy_paste: bool,
     /// Key chord to action id; see [`crate::keymap::Keymap::new`].
     pub keys: BTreeMap<String, String>,
 }
@@ -265,6 +269,8 @@ impl Config {
             hotkey,
             persist_output: raw.persist_output.unwrap_or(true),
             copy_on_select: raw.copy_on_select.unwrap_or(false),
+            capslock_hangul: raw.capslock_hangul.unwrap_or(true),
+            win_copy_paste: raw.win_copy_paste.unwrap_or(true),
             keys: raw.keys,
         })
     }
@@ -292,6 +298,39 @@ pub fn config_path() -> anyhow::Result<PathBuf> {
             .join("config.toml"),
     };
     std::path::absolute(&path).with_context(|| format!("잘못된 경로입니다: {}", path.display()))
+}
+
+/// Changes one setting in the file, such as `theme` or `font.size`, and leaves the rest
+/// as the user wrote it. The running windows notice the change by themselves.
+pub fn set(key: &str, value: impl Into<toml_edit::Value>) -> anyhow::Result<()> {
+    let path = config_path()?;
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == ErrorKind::NotFound => DEFAULT_CONFIG.to_owned(),
+        Err(e) => return Err(e).context("설정 파일을 읽지 못했습니다"),
+    };
+    let text = with_setting(text.trim_start_matches('\u{feff}'), key, value.into())?;
+    let temp = path.with_extension("toml.tmp");
+    fs::write(&temp, text)?;
+    fs::rename(&temp, &path).context("설정 파일을 저장하지 못했습니다")
+}
+
+fn with_setting(text: &str, key: &str, mut value: toml_edit::Value) -> anyhow::Result<String> {
+    let mut file: toml_edit::DocumentMut = text
+        .parse()
+        .context("설정 파일에 오류가 있어 바꿀 수 없습니다")?;
+    let (table, name) = match key.split_once('.') {
+        Some((table, name)) => (file[table].or_insert(toml_edit::table()), name),
+        None => (file.as_item_mut(), key),
+    };
+    // Keeps a comment behind the old value.
+    if let Some(old) = table.get(name).and_then(toml_edit::Item::as_value) {
+        *value.decor_mut() = old.decor().clone();
+    }
+    table[name] = toml_edit::Item::Value(value);
+    let text = file.to_string();
+    Config::parse(&text)?;
+    Ok(text)
 }
 
 fn write_default(path: &Path) -> std::io::Result<()> {
@@ -362,6 +401,8 @@ struct RawConfig {
     hotkey: Option<Spanned<String>>,
     persist_output: Option<bool>,
     copy_on_select: Option<bool>,
+    capslock_hangul: Option<bool>,
+    win_copy_paste: Option<bool>,
     #[serde(default)]
     font: RawFont,
     #[serde(default)]
@@ -967,6 +1008,13 @@ persist_output = true
 # 마우스로 선택하면 바로 복사합니다.
 copy_on_select = false
 
+# Tessel 창에서 Caps Lock을 짧게 누르면 한/영을 바꾸고, 길게 누르면 대문자를 고정합니다.
+# 한국어 키보드에서만 동작합니다.
+capslock_hangul = true
+
+# Tessel 창에서 Win+C, Win+V로도 복사하고 붙여넣습니다. (Mac의 Command 키처럼)
+win_copy_paste = true
+
 [font]
 family = "Cascadia Mono"
 size = 11.0        # 포인트 (6 ~ 72)
@@ -979,8 +1027,8 @@ line_height = 1.0  # 줄 높이 배율 (0.8 ~ 2.0)
 #
 # 동작 (기본 단축키):
 #   탭
-#     new_window (ctrl+n)
-#     new_tab (ctrl+shift+t)              profile_menu (ctrl+shift+space)
+#     new_window (ctrl+shift+n)
+#     new_tab (ctrl+shift+t, ctrl+n)      profile_menu (ctrl+shift+space)
 #     duplicate_tab (ctrl+shift+d)        close_tab
 #     next_tab (ctrl+tab)                 prev_tab (ctrl+shift+tab)
 #     select_tab_1 ~ 8 (ctrl+alt+1 ~ 8)   last_tab (ctrl+alt+9)
@@ -1007,11 +1055,12 @@ line_height = 1.0  # 줄 높이 배율 (0.8 ~ 2.0)
 #     scroll_page_up (ctrl+shift+pageup)  scroll_page_down (ctrl+shift+pagedown)
 #     scroll_top (ctrl+shift+home)        scroll_bottom (ctrl+shift+end)
 #   창과 기타
-#     command_palette (ctrl+shift+p)      open_config (ctrl+comma)
+#     command_palette (ctrl+shift+p)      settings (ctrl+comma)
 #     font_increase (ctrl+plus)           font_decrease (ctrl+minus)
 #     font_reset (ctrl+0)                 toggle_fullscreen (f11, alt+enter)
 #     detach_window (ctrl+shift+q)        minimize
 #     close_all_sessions                  quit
+#     open_config
 [keys]
 # "ctrl+v" = "none"
 # "ctrl+shift+x" = "close_tab"
@@ -1071,6 +1120,30 @@ mod tests {
         assert_eq!(config.default_profile, "Windows PowerShell");
         assert_eq!(config.hotkey, "ctrl+`");
         Config::default();
+    }
+
+    #[test]
+    fn one_setting_changes_and_the_rest_stays() {
+        let text = with_setting(DEFAULT_CONFIG, "font.size", 14.0.into()).unwrap();
+        let changed: Vec<_> = text
+            .lines()
+            .zip(DEFAULT_CONFIG.lines())
+            .filter(|(a, b)| a != b)
+            .collect();
+        assert_eq!(changed.len(), 1, "{changed:?}");
+        assert!(changed[0].0.contains("14.0") && changed[0].0.contains('#'));
+        // A missing setting goes above the first table.
+        let text = with_setting("[font]\nsize = 12\n", "close_button", "background".into());
+        let config = parse(&text.unwrap()).unwrap();
+        assert_eq!(config.close_button, CloseButton::Background);
+        assert_eq!(config.font.size_pt, 12.0);
+        assert!(with_setting("", "theme", "Nope".into()).is_err());
+    }
+
+    #[test]
+    fn shipped_settings_are_valid() {
+        let config = parse(include_str!("../../../installer/config.toml")).unwrap();
+        assert_eq!(config.appearance, Style::Iterm2);
     }
 
     #[test]

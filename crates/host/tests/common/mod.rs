@@ -69,6 +69,7 @@ impl Host {
         Command::new(host_exe())
             .env("TESSEL_PIPE", pipe)
             .env("TESSEL_STATE_DIR", dir)
+            .env("TESSEL_CONFIG", dir.join("config.toml"))
             .env("TESSEL_SAVE_INTERVAL_MS", "500")
             .spawn()
             .unwrap()

@@ -643,3 +643,32 @@ fn working_set_mb(pid: u32) -> u64 {
         .unwrap();
     String::from_utf8_lossy(&out.stdout).trim().parse().unwrap()
 }
+
+#[test]
+fn shared_variables_reach_new_shells_but_no_file() {
+    let host = Host::start();
+    let secret = "s3cret value=1";
+    let vars = [("TESSEL_TEST_VAR".to_string(), secret.to_string())];
+    protocol::vars::save_to(&host.dir.join("environment.dat"), &vars).unwrap();
+    let mut ui = host.connect();
+    let id = ui.create(spec(POWERSHELL)).id;
+    ui.attach(id);
+    ui.wait_prompt(id);
+    // Shows that the value arrived without printing it, as output is saved too.
+    ui.run(id, "\"length=$($env:TESSEL_TEST_VAR.Length)\"");
+    let want = format!("length={}", secret.len());
+    let screen = text(ui.panes.get_mut(&id).unwrap());
+    assert!(screen.lines().any(|l| l == want), "{screen}");
+    // The state file is written a moment after the session starts.
+    let state = host.dir.join("state.json");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !std::fs::read_to_string(&state).is_ok_and(|s| s.contains("powershell")) {
+        assert!(Instant::now() < deadline, "no state file");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    for file in ["state.json", "environment.dat", "host.log"] {
+        let bytes = std::fs::read(host.dir.join(file)).unwrap();
+        let found = bytes.windows(6).any(|w| w == b"s3cret");
+        assert!(!found, "{file} contains the value");
+    }
+}

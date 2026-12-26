@@ -225,3 +225,60 @@ pub(crate) fn has_exited(handle: &OwnedHandle) -> bool {
     // SAFETY: the handle is owned and valid.
     unsafe { WaitForSingleObject(handle.as_raw_handle() as _, 0) == WAIT_OBJECT_0 }
 }
+
+/// Encrypts for the current Windows user on this PC.
+pub fn protect(data: &[u8]) -> anyhow::Result<Vec<u8>> {
+    crypt(data, true)
+}
+
+pub fn unprotect(data: &[u8]) -> anyhow::Result<Vec<u8>> {
+    crypt(data, false)
+}
+
+fn crypt(data: &[u8], encrypt: bool) -> anyhow::Result<Vec<u8>> {
+    use std::ptr::null_mut;
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Cryptography::{
+        CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
+    };
+    let input = CRYPT_INTEGER_BLOB {
+        cbData: u32::try_from(data.len())?,
+        pbData: data.as_ptr().cast_mut(),
+    };
+    let mut output = CRYPT_INTEGER_BLOB {
+        cbData: 0,
+        pbData: std::ptr::null_mut(),
+    };
+    let flags = CRYPTPROTECT_UI_FORBIDDEN;
+    // SAFETY: both blobs are valid and the input is only read. On success the output is a
+    // buffer of `cbData` bytes from LocalAlloc, which is copied and then freed once.
+    unsafe {
+        let ok = if encrypt {
+            CryptProtectData(
+                &input,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                flags,
+                &mut output,
+            )
+        } else {
+            CryptUnprotectData(
+                &input,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                flags,
+                &mut output,
+            )
+        };
+        if ok == 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        let bytes = std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec();
+        LocalFree(output.pbData.cast());
+        Ok(bytes)
+    }
+}

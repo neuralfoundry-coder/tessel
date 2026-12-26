@@ -71,6 +71,7 @@ pub enum Action {
     CloseAllSessions,
     /// Closes the window together with its shells.
     Quit,
+    Settings,
     OpenConfig,
 }
 
@@ -183,6 +184,7 @@ const SIMPLE_ACTIONS: &[(Action, &str, &str)] = &[
         "이 창의 모든 세션 종료",
     ),
     (Action::Quit, "quit", "창과 세션 모두 종료"),
+    (Action::Settings, "settings", "설정"),
     (Action::OpenConfig, "open_config", "설정 파일 열기"),
 ];
 
@@ -401,8 +403,9 @@ pub fn parse_chord(spec: &str) -> Result<Chord, String> {
 /// Plain Ctrl+letter keys stay with the shell, except Ctrl+C (only with a selection),
 /// Ctrl+V and Ctrl+N, as Windows users expect.
 const DEFAULTS: &[(&str, Action)] = &[
-    ("ctrl+n", Action::NewWindow),
+    ("ctrl+shift+n", Action::NewWindow),
     ("ctrl+shift+t", Action::NewTab),
+    ("ctrl+n", Action::NewTab),
     ("ctrl+shift+space", Action::ProfileMenu),
     ("ctrl+shift+d", Action::DuplicateTab),
     ("ctrl+tab", Action::NextTab),
@@ -451,7 +454,7 @@ const DEFAULTS: &[(&str, Action)] = &[
     ("f11", Action::ToggleFullscreen),
     ("alt+enter", Action::ToggleFullscreen),
     ("ctrl+shift+q", Action::DetachWindow),
-    ("ctrl+comma", Action::OpenConfig),
+    ("ctrl+comma", Action::Settings),
 ];
 
 /// The iTerm2 shortcuts with Alt for Command, the key in the same place, and Ctrl+Alt
@@ -507,7 +510,7 @@ const ITERM2: &[(&str, Action)] = &[
     ("alt+enter", Action::ToggleFullscreen),
     ("alt+m", Action::Minimize),
     ("alt+q", Action::Quit),
-    ("alt+comma", Action::OpenConfig),
+    ("alt+comma", Action::Settings),
 ];
 
 /// All bindings of a style in display order.
@@ -737,7 +740,7 @@ mod tests {
             match c {
                 'c' => assert!(action.unwrap().needs_selection()),
                 'v' => assert_eq!(action, Some(Action::Paste)),
-                'n' => assert_eq!(action, Some(Action::NewWindow)),
+                'n' => assert_eq!(action, Some(Action::NewTab)),
                 _ => assert_eq!(action, None, "ctrl+{c}"),
             }
             assert_eq!(keymap.lookup(&ch(&c.to_string()), ALT), None, "alt+{c}");

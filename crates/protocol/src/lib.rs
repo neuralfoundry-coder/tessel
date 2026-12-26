@@ -5,6 +5,7 @@ mod client;
 pub mod frame;
 mod messages;
 pub mod pipe;
+pub mod vars;
 mod win;
 
 pub use client::Client;

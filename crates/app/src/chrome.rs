@@ -4,7 +4,7 @@ use egui::{Align2, Color32, CornerRadius, FontId, Key, Modifiers, Pos2, Sense, S
 use protocol::SessionId;
 use render::{Rect, Theme};
 use term_core::{Block, BlockStatus, Frame};
-use tessel_app::config::Style;
+use tessel_app::config::{Config, Style};
 use tessel_app::keymap::Action;
 use tessel_app::palette::{self, PaletteCommand, PaletteItem};
 
@@ -30,6 +30,9 @@ pub enum Command {
     SearchStep(bool),
     CloseOverlay,
     Confirmed,
+    /// A setting and its new value.
+    Set(&'static str, toml_edit::Value),
+    SaveVars(Vec<(String, String)>),
     ClosePane(SessionId),
     Block(SessionId, u64, BlockAction),
     CloseWindow,
@@ -67,6 +70,7 @@ pub enum Overlay {
         fresh: bool,
     },
     Confirm(Confirm),
+    Settings(crate::settings::Settings),
 }
 
 pub struct TabView {
@@ -98,6 +102,7 @@ pub struct PaneChrome<'a> {
 
 pub struct View<'a> {
     pub theme: &'a Theme,
+    pub config: &'a Config,
     pub style: Style,
     /// Text of the title bar, if this window draws its own.
     pub title: Option<String>,
@@ -201,6 +206,7 @@ pub fn show(ui: &mut egui::Ui, view: &View<'_>, overlay: &mut Overlay) -> Output
         Overlay::Palette { .. } => show_palette(&ctx, view, overlay, &mut out),
         Overlay::Search { .. } => show_search(&ctx, view.top, overlay, &mut out),
         Overlay::Confirm(confirm) => show_confirm(&ctx, confirm, &mut out),
+        Overlay::Settings(settings) => settings.show(&ctx, view.config, &mut out),
     }
     show_toasts(&ctx, view);
     out
@@ -880,7 +886,7 @@ fn decorate_pane(ui: &egui::Ui, view: &View<'_>, pane: &PaneChrome<'_>, out: &mu
     }
 }
 
-fn pressed(ctx: &egui::Context, key: Key) -> bool {
+pub fn pressed(ctx: &egui::Context, key: Key) -> bool {
     ctx.input_mut(|i| i.consume_key(Modifiers::NONE, key))
 }
 

@@ -364,7 +364,7 @@ mod tests {
         );
         assert_eq!(
             top_action("설정"),
-            Some(PaletteCommand::Action(Action::OpenConfig))
+            Some(PaletteCommand::Action(Action::Settings))
         );
         assert_eq!(
             top_action("powershell"),

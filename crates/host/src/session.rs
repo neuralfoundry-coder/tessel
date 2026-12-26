@@ -424,7 +424,12 @@ fn command(spec: &SpawnSpec) -> CommandBuilder {
     cmd.env("TERM_PROGRAM", "Tessel");
     cmd.env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"));
     cmd.env("COLORTERM", "truecolor");
-    for (name, value) in &spec.env {
+    let shared = protocol::vars::load().unwrap_or_else(|e| {
+        crate::log(&format!("{e:#}"));
+        Vec::new()
+    });
+    // A profile's own variables win over the shared ones.
+    for (name, value) in shared.iter().chain(&spec.env) {
         cmd.env(name, value);
     }
     if spec.shell_integration {
@@ -434,6 +439,16 @@ fn command(spec: &SpawnSpec) -> CommandBuilder {
         for (name, value) in injection.env {
             cmd.env(name, value);
         }
+    }
+    let names = shared
+        .iter()
+        .chain(&spec.env)
+        .map(|(name, _)| name.as_str());
+    let current = cmd
+        .get_env("WSLENV")
+        .map(|v| v.to_string_lossy().into_owned());
+    if let Some(list) = shell::wsl_export(&spec.argv, names, current) {
+        cmd.env("WSLENV", list);
     }
     cmd
 }

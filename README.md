@@ -18,19 +18,28 @@ powershell -ExecutionPolicy Bypass -File tools\install.ps1
 
 ## Linux 명령 쓰기
 
-WSL2의 Ubuntu를 기본 셸로 씁니다. WSL을 켜고 재부팅한 뒤 시작 메뉴의 **Tessel Linux 설정**을 한 번 실행합니다.
+WSL2의 Ubuntu를 기본 셸로 씁니다. 관리자 승인과 재부팅이 한 번 필요할 수 있고, 나머지는 설치 파일이 자동으로 진행합니다. 실패하면 시작 메뉴의 **Tessel Linux 설정**으로 다시 합니다.
 표준 패키지, 설명서(`man`), `systemd`까지 설치하고, 새 탭은 Linux 홈(`~`)에서 열립니다.
 
 - Windows 파일은 `/mnt/c`, `/mnt/d`에 있습니다. 프로그램은 `sudo apt install 이름`으로 설치합니다.
 - 큰 프로젝트는 Linux 쪽 폴더(`~`)에 두어야 빠릅니다.
 - macOS의 `open`, `pbcopy`, `pbpaste`를 WSL과 Git Bash의 bash 프롬프트에서 쓸 수 있습니다. `open`은 파일, 폴더, URL만 받습니다.
 
+## 설정과 환경 변수
+
+Ctrl+,를 누르면 설정 화면이 열리고, 바꾼 내용은 바로 적용됩니다.
+
+- **환경 변수**: 여기에 넣은 값은 새로 여는 모든 셸(Ubuntu 포함)에 전달됩니다. `이름=값`을 이름 칸에 한 번에 붙여넣어도 됩니다.
+- 값은 `%APPDATA%\tessel\environment.dat`에 Windows 계정으로 암호화해 저장하며, 다른 PC로 복사해도 열리지 않습니다. 설치 파일에도 들어가지 않습니다.
+
 ## 창과 탭
 
-- **새 창**: Ctrl+N을 누르거나 아이콘을 다시 실행합니다. 창마다 따로 닫힙니다.
+- **새 창**: Ctrl+Shift+N을 누르거나 아이콘을 다시 실행합니다. 창마다 따로 닫힙니다.
 - **탭 분리**: 탭을 탭 줄 밖으로 끌어 놓으면 새 창이 됩니다. 셸은 끊기지 않습니다.
 - **탭 합치기**: 탭을 다른 Tessel 창의 위쪽에 끌어 놓습니다. 탭 줄 안에서 끌면 순서가 바뀝니다.
 - **줄바꿈**: Shift+Enter는 줄을 바꾸고 Enter는 실행합니다. vim 같은 전체 화면 프로그램에서는 그냥 Enter입니다.
+- **복사와 붙여넣기**: Ctrl+C, Ctrl+V 외에 Win+C, Win+V도 됩니다. Tessel 창에서는 Win+V가 Windows 클립보드 기록 대신 붙여넣기로 동작합니다.
+- **한영 전환**: 한/영 키 외에 Caps Lock을 짧게 눌러도 바뀝니다. 길게 누르면 대문자 고정이고, 끄려면 `capslock_hangul = false`로 두세요.
 - 비정상 종료나 재부팅 뒤에는 열려 있던 창이 모두 다시 열립니다.
 
 ## 명령 단위로 보기
@@ -71,7 +80,7 @@ Mac의 Command는 Alt, Command+Option은 Ctrl+Alt로 바꿔 누릅니다.
 
 | 기능 | 키 |
 |---|---|
-| 새 창 | Ctrl+N |
+| 새 창 / 새 탭 | Ctrl+Shift+N / Ctrl+N |
 | 명령 팔레트 | Ctrl+Shift+P |
 | 핫키 창 열기/숨기기 (어디서나) | Ctrl+` |
 | 새 탭 / 프로필 선택 | Ctrl+Shift+T / Ctrl+Shift+Space |
@@ -97,6 +106,12 @@ Mac의 Command는 Alt, Command+Option은 Ctrl+Alt로 바꿔 누릅니다.
 - **화면 저장**: 복원을 위해 출력이 `%LOCALAPPDATA%\tessel`에 저장됩니다. 비밀 정보가 남는 것이 싫으면 `persist_output = false`로 끄세요. 끄면 저장된 출력도 지워집니다.
 - **관리자 권한**: 관리자로 실행한 Tessel은 일반 Tessel과 세션을 공유하지 않습니다.
 - **셸 통합**: PowerShell과 bash에서 모든 블록 기능이 동작합니다. cmd는 프롬프트와 작업 폴더만 인식합니다.
+
+## 다른 PC에 설치
+
+설치 파일 하나로 같은 환경이 됩니다: 설정(`installer\config.toml`), 글꼴, WSL과 Ubuntu, 패키지(`installer\packages.txt`). 두 파일을 고치고 설치 파일을 다시 만들면 내용이 바뀝니다. 이미 있는 설정은 덮어쓰지 않습니다.
+
+자동으로 만든 Linux 계정에는 비밀번호가 없고 `sudo`가 비밀번호를 묻지 않습니다.
 
 ## 개발
 
