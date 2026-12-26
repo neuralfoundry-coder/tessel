@@ -28,7 +28,16 @@ fn main() {
                 .with_inner_size([1080.0, 680.0])
                 .with_min_inner_size([640.0, 400.0])
                 .with_drag_and_drop(true);
-            open(viewport, |cc| Box::new(ui::App::new(&cc.egui_ctx)))
+            // From the terminal: the server that it is logged in to.
+            let login = std::env::args().nth(1);
+            let login = login.and_then(|text| serde_json::from_str(&text).ok());
+            open(viewport, |cc| {
+                let mut app = ui::App::new(&cc.egui_ctx);
+                if let Some(login) = login {
+                    app.start_with(login);
+                }
+                Box::new(app)
+            })
         }
     };
     if let Err(error) = result {

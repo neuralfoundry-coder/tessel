@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 
 use anyhow::{Context as _, Result, anyhow};
-use serde::{Deserialize, Serialize};
+pub use tessel_app::ssh::{Target, Via};
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 use crate::askpass::CANCEL_VAR;
@@ -21,30 +21,6 @@ use crate::names;
 
 /// Set for the program that SSH starts to ask for a password; holds the server's name.
 pub const ASKPASS_VAR: &str = "TESSEL_SFTP_ASKPASS";
-
-/// Which SSH client to run, and so whose keys and settings to use.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Via {
-    #[default]
-    Windows,
-    Wsl,
-}
-
-impl Via {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Windows => "Windows",
-            Self::Wsl => "WSL",
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Target {
-    pub via: Via,
-    pub host: String,
-}
 
 /// Ends the SSH client when dropped, or earlier.
 #[derive(Clone, Default)]
@@ -87,8 +63,8 @@ printf '#!/bin/sh\nexec "$TESSEL_SFTP_EXE" "$@" </dev/null\n' >"$d/askpass"
 chmod 700 "$d/askpass"
 SSH_ASKPASS="$d/askpass" ssh "$@""#;
 
-fn arguments(host: &str) -> Result<Vec<String>> {
-    let (host, port) = names::target(host).map_err(|e| anyhow!(e))?;
+fn arguments(target: &Target) -> Result<Vec<String>> {
+    let (host, port) = names::target(&target.host).map_err(|e| anyhow!(e))?;
     let mut args: Vec<String> = [
         "-oForwardX11=no",
         "-oForwardAgent=no",
@@ -106,12 +82,21 @@ fn arguments(host: &str) -> Result<Vec<String>> {
     if let Some(port) = port {
         args.push(format!("-p{port}"));
     }
+    if let Some(identity) = &target.identity {
+        args.extend(["-i".into(), identity.clone()]);
+    }
+    if let Some(jump) = &target.jump {
+        for server in jump.split(',') {
+            names::target(server).map_err(|e| anyhow!("-J {jump}: {e}"))?;
+        }
+        args.extend(["-J".into(), jump.clone()]);
+    }
     args.extend(["-s".into(), "--".into(), host, "sftp".into()]);
     Ok(args)
 }
 
 fn command(target: &Target, cancel_file: &Path) -> Result<Command> {
-    let args = arguments(&target.host)?;
+    let args = arguments(target)?;
     let askpass = env::current_exe()?;
     let mut command = match target.via {
         Via::Windows => {
@@ -125,6 +110,7 @@ fn command(target: &Target, cancel_file: &Path) -> Result<Command> {
         }
         Via::Wsl => {
             let mut command = Command::new("wsl.exe");
+            command.args(&target.wsl);
             command.args(["--cd", "~", "-e", "sh", "-c", WSL_SCRIPT, "sh"]);
             // Named variables also go back from Linux to the Windows program that asks.
             let own = format!(
@@ -289,10 +275,23 @@ mod tests {
 
     #[test]
     fn the_host_comes_after_the_options() {
+        let arguments = |host: &str| arguments(&Target::new(Via::Windows, host));
         let args = arguments("me@host:2222").unwrap();
         assert!(args.contains(&"-p2222".to_owned()));
         assert_eq!(args[args.len() - 4..], ["-s", "--", "me@host", "sftp"]);
         assert!(arguments("-oProxyCommand=calc").is_err());
+    }
+
+    #[test]
+    fn keys_and_jumps_are_passed_on() {
+        let mut target = Target::new(Via::Windows, "host");
+        target.identity = Some("-oProxyCommand=calc".into());
+        target.jump = Some("me@a:22,b".into());
+        let args = arguments(&target).unwrap();
+        assert!(args.windows(2).any(|a| a == ["-i", "-oProxyCommand=calc"]));
+        assert!(args.windows(2).any(|a| a == ["-J", "me@a:22,b"]));
+        target.jump = Some("a,-oProxyCommand=calc".into());
+        assert!(arguments(&target).is_err());
     }
 
     #[test]

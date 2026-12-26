@@ -22,6 +22,7 @@ use tessel_app::keymap::{Action, Keymap};
 use tessel_app::layout::{Axis, CloseOutcome, Direction, DividerId, PaneTree};
 use tessel_app::look;
 use tessel_app::palette::{self, PaletteCommand, PaletteItem};
+use tessel_app::ssh;
 use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, Ime, MouseScrollDelta, StartCause, WindowEvent};
@@ -1219,8 +1220,13 @@ impl App {
                 }
             }
             Action::OpenSftp => {
+                let login = self
+                    .ssh_login()
+                    .and_then(|l| serde_json::to_string(&l).ok());
                 let opened = std::env::current_exe().and_then(|exe| {
-                    std::process::Command::new(exe.with_file_name("tessel-sftp.exe")).spawn()
+                    std::process::Command::new(exe.with_file_name("tessel-sftp.exe"))
+                        .args(login)
+                        .spawn()
                 });
                 if let Err(error) = opened {
                     self.toast(format!("SFTP를 열지 못했습니다: {error}"));
@@ -1434,6 +1440,18 @@ impl App {
             self.toast("명령 블록이 없습니다. 셸 통합이 되는 프로필에서 사용할 수 있습니다.");
         }
         target
+    }
+
+    /// The server that the focused pane is logged in to, or was last.
+    fn ssh_login(&mut self) -> Option<ssh::Login> {
+        let session = self.focused_session()?;
+        let argv = &session.info.spec.argv;
+        session.term.blocks().iter().rev().find_map(|block| {
+            let line = block.command.as_deref()?;
+            let mut login = ssh::login(line, argv, block.cwd.as_deref())?;
+            login.connect &= block.status == BlockStatus::Running;
+            Some(login)
+        })
     }
 
     fn copy_block(&mut self) {

@@ -7,3 +7,4 @@ pub mod keymap;
 pub mod layout;
 pub mod look;
 pub mod palette;
+pub mod ssh;

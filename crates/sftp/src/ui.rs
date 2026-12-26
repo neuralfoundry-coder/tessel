@@ -10,6 +10,7 @@ use std::{env, fs, thread};
 
 use anyhow::{Context as _, Result};
 use egui::{Key, RichText, TextEdit, ViewportCommand, vec2};
+use tessel_app::ssh::Login;
 
 use crate::client::Client;
 use crate::names;
@@ -119,6 +120,13 @@ pub struct App {
 
 const RECENT: usize = 10;
 
+fn label(via: Via) -> &'static str {
+    match via {
+        Via::Windows => "Windows",
+        Via::Wsl => "WSL",
+    }
+}
+
 fn recent_file() -> Result<PathBuf> {
     Ok(protocol::state_dir()?.join("sftp.json"))
 }
@@ -142,10 +150,7 @@ impl App {
     pub fn new(ctx: &egui::Context) -> Self {
         let (sender, events) = channel();
         let recent = load_recent();
-        let form = recent.first().cloned().unwrap_or(Target {
-            via: Via::Windows,
-            host: String::new(),
-        });
+        let form = recent.first().cloned().unwrap_or_default();
         let mut app = Self {
             ctx: ctx.clone(),
             events,
@@ -211,6 +216,14 @@ impl App {
     }
 
     // ---- connection ----
+
+    /// Goes to the server that the terminal is logged in to.
+    pub fn start_with(&mut self, login: Login) {
+        self.form = login.target;
+        if login.connect {
+            self.connect();
+        }
+    }
 
     fn connect(&mut self) {
         if let Err(problem) = names::target(&self.form.host) {
@@ -499,7 +512,7 @@ impl App {
             }
             Event::Connected(..) | Event::Closed(_) => {}
             Event::Hosts(via, hosts) => {
-                let targets = hosts.into_iter().map(|host| Target { via, host });
+                let targets = hosts.into_iter().map(|host| Target::new(via, host));
                 self.hosts.extend(targets);
                 self.hosts.sort_by_key(|t| (t.via, t.host.clone()));
             }
@@ -593,12 +606,13 @@ impl App {
             ui.ctx().request_repaint_after(Duration::from_millis(200));
             return;
         }
-        let mut connect = false;
+        let (mut connect, mut edited) = (false, false);
         ui.horizontal(|ui| {
             let field = TextEdit::singleline(&mut self.form.host)
                 .hint_text("사용자@서버 또는 사용자@서버:포트")
                 .desired_width(300.0);
             let field = ui.add(field);
+            edited |= field.changed();
             if std::mem::take(&mut self.fresh_form) {
                 field.request_focus();
             }
@@ -608,9 +622,15 @@ impl App {
         ui.horizontal(|ui| {
             ui.label("SSH 키와 설정:");
             for via in [Via::Windows, Via::Wsl] {
-                ui.radio_value(&mut self.form.via, via, via.label());
+                edited |= ui
+                    .radio_value(&mut self.form.via, via, label(via))
+                    .changed();
             }
         });
+        if edited {
+            // The key and the like belong to the server that was there before.
+            self.form = Target::new(self.form.via, std::mem::take(&mut self.form.host));
+        }
         ui.weak("비밀번호와 키 암호는 저장하지 않습니다.");
         if let Some(problem) = &self.problem {
             ui.add_space(6.0);
@@ -637,7 +657,7 @@ impl App {
                     }
                     ui.label(RichText::new(title).strong());
                     for target in targets {
-                        let text = format!("{}  ({})", target.host, target.via.label());
+                        let text = format!("{}  ({})", target.host, label(target.via));
                         if ui.add(egui::Button::new(text).frame(false)).clicked() {
                             chosen = Some(target.clone());
                         }

@@ -148,6 +148,9 @@ Unknown values in the file are listed in `Config::warnings` and replaced by the 
 SFTP version 3 over its standard input and output. SSH asks for passwords and host keys by
 starting `tessel-sftp.exe` again as `SSH_ASKPASS` (`askpass.rs`); nothing is accepted or
 stored on the user's behalf. `transfer.rs` writes to `<name>.part` and renames at the end.
+The terminal passes the server that the focused pane is logged in to as a JSON argument. It is
+read from the command line of the running block (`app/src/ssh.rs`), which a program can forge,
+so only options that cannot run anything are taken over.
 Names from the server are checked in `names.rs` before they are used on this PC.
 
 ## Windows
