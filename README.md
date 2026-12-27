@@ -6,7 +6,9 @@
 [![Sponsor](https://img.shields.io/badge/Sponsor-%E2%9D%A4-ea4aaa?logo=githubsponsors)](https://github.com/sponsors/neuralfoundry-coder)
 [![라이선스: 개인 비상업용 무료](https://img.shields.io/badge/license-personal%20noncommercial-blue)](LICENSE.md)
 
-Windows용 터미널입니다. 화면을 그래픽 장치로 그려 출력이 많아도 부드럽습니다. **별도 그래픽카드는 필요 없습니다.** 내장 그래픽이면 충분하고, 그래픽 장치가 없으면 CPU로 그립니다.
+**Windows 터미널**: 빠른 화면 출력, macOS의 한영단축키 Capslock 전환 지원, 비정상 종료에도 유지되는 세션, 명령 블록, SFTP, WSL Ubuntu 자동 설치.
+
+**Windows terminal**: fast rendering, macOS-style Caps Lock Korean/English switching, sessions that survive crashes, command blocks, SFTP, automatic WSL Ubuntu setup.
 
 앱이 비정상 종료돼도 셸은 계속 실행되고, 다시 열면 그대로 이어집니다.
 
